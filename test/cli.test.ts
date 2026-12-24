@@ -50,3 +50,15 @@ test("empty input and missing credentials fail before opening storage", t => {
   assert.ok(!existsSync(join(dir, "agent.sqlite")));
   assert.ok(!existsSync(join(dir, "demo.sqlite")));
 });
+
+test("interactive demo sends only explicit tool output and survives EOF", t => {
+  const dir = workspace(t);
+  const chat = (input: string) => spawnSync(process.execPath,
+    ["src/main.ts", "--demo", "--interactive", "--data-dir", dir], { encoding: "utf8", input, timeout: 15000 });
+  const first = chat("青山\n第二条\n");
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /第 2 轮.*青山/);
+  assert.doesNotMatch(first.stdout, /内部记录/);
+  assert.match(chat("第三条\n/exit\n").stdout, /第 3 轮.*第二条/);
+  assert.equal(run(dir, "--slack", "--demo").status, 1);
+});

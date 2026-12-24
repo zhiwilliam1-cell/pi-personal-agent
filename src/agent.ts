@@ -3,34 +3,58 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { AssistantEntry, createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { messaging, type Actions } from "./tools.ts";
 import { selectModel } from "./model.ts";
 
-export async function ask(input: { directory: string; demo: boolean; message: string; requestId: string }) {
-  const { models, model } = selectModel(input.demo);
+type Options = { directory: string; demo: boolean };
+
+export async function openAgent(input: Options, actions?: Actions) {
+  const { models, model } = selectModel(input.demo, !!actions);
   await mkdir(input.directory, { recursive: true, mode: 0o700 });
   const file = join(input.directory, input.demo ? "demo.sqlite" : "agent.sqlite");
   const storage = await openNodeSqliteStorage(file, { prefix: "pi_" });
-  const harness = await Harness.open(storage, { models, registry: createRegistry() }, context);
+  const registry = createRegistry();
+  if (actions) registry.install(messaging(actions, () => root));
+  const harness = await Harness.open(storage, { models, registry }, context);
+  let root: Awaited<ReturnType<typeof harness.root>>;
   try {
-    const root = await harness.root(context, { agent: { model } });
+    root = await harness.root(context, { agent: { model } });
     await root.configure({ model }, context);
     harness.resume();
+  } catch (error) {
+    await harness.close(context);
+    throw error;
+  }
+
+  async function submit(message: string, requestId: string) {
     const submission = await root.submit({
-      type: "input", content: input.message, requestId: input.requestId, whenBusy: "followUp",
+      type: "input", content: message, requestId, whenBusy: "followUp",
     }, context);
     const result = await submission.wait(context);
+    // An explicit context_reset ends the current input without an assistant entry.
+    if (actions && result.type === "input" && result.status === "unanswered" && result.reason === "reset") return;
     if (result.type !== "input" || result.status !== "done") {
       throw new Error(`本轮未完成（${result.status}）。请检查模型配置和网络。`);
     }
+    if (actions) return; // Only explicit tool calls can reach the channel.
     // A retried request may refer to an older turn, not the last transcript entry.
     const answer = await root.commit(tx => tx.entry(AssistantEntry, result.answer), context);
-    const message = answer?.model?.[0];
-    if (message?.role !== "assistant") throw new Error("找不到本轮回复。");
-    const reply = message.content
+    const response = answer?.model?.[0];
+    if (response?.role !== "assistant") throw new Error("找不到本轮回复。");
+    const reply = response.content
       .filter(part => part.type === "text").map(part => part.text).join("\n");
     if (!reply) throw new Error("模型未返回文本。");
     return reply;
+  }
+
+  return { submit, close: () => harness.close(context) };
+}
+
+export async function ask(input: Options & { message: string; requestId: string }) {
+  const agent = await openAgent(input);
+  try {
+    return await agent.submit(input.message, input.requestId);
   } finally {
-    await harness.close(context);
+    await agent.close();
   }
 }

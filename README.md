@@ -1,6 +1,6 @@
 # Pi Personal Agent
 
-一个从本地终端开始的个人助手。第一阶段先解决一个问题：关掉终端，再次启动后，能否在原来的对话里接着聊？
+一个支持本地终端和 Slack 的个人助手。可以运行单次命令，也可以让助手常驻，持续接收消息。
 
 应用使用 TypeScript 和 Node.js，通过 npm 引入 Pi Durable。应用负责交互和数据目录，SDK 负责会话、提交和任务调度。
 
@@ -29,11 +29,39 @@ npm start -- "我的项目代号是什么？"
 
 在线模式会把消息和相关上下文发给模型服务，可能产生费用。演示记录保存在 `demo.sqlite`，在线记录保存在 `agent.sqlite`，默认目录为 `~/.personal-agent`。数据库未加密。不同用户或项目请分别指定 `--data-dir`。同一个目录一次运行一条命令。
 
+## 常驻对话
+
+```sh
+npm run demo -- --interactive
+npm start -- --interactive
+```
+
+第一条命令使用离线模型，通过真实的工具调用回显上一条输入。第二条需要 OpenAI 配置。每行提交一次，输入 `/exit` 或按 Ctrl-D 退出。常驻模式与单次命令分开保存会话，演示和在线模式也各自隔离。
+
+## Slack
+
+1. 创建 Slack 应用并开启 Socket Mode，生成具有 `connections:write` 权限的应用令牌。
+2. 给 Bot 授予 `chat:write`、`reactions:write`、`im:history` 和 `app_mentions:read`，订阅 Bot 事件 `message.im`、`app_mention`。在 App Home 开放用户发消息，安装到工作区并邀请到目标频道。
+3. 如需判断普通群消息，再按需订阅 `message.channels` 或 `message.groups`，分别添加 `channels:history` 或 `groups:history`，重新安装。设置 `SLACK_RESPONSIBILITIES` 描述助手职责，例如“跟进项目发布安排”。未设置时普通群消息只记录，不调用判断模型。
+4. 在本地环境设置 `SLACK_APP_TOKEN`、`SLACK_BOT_TOKEN`、`SLACK_OWNER_ID`（个人 Slack 成员 ID）和 `OPENAI_API_KEY`。不要把令牌写入仓库。运行 `npm start -- --slack`，私聊机器人或在频道中点名，按 Ctrl-C 退出。
+
+只处理指定工作区内拥有者的原始文本，忽略其他成员、机器人、编辑和附件。私聊与点名直接进入队列。普通群消息按线程聚合，静默 3 秒或累计 20 秒后可由模型判断。计时器每秒检查，繁忙时顺序等待。开启判断会把相应文本和职责发送给模型。频道中的回复对该线程的读者可见。
+
+## 消息处理与恢复
+
+- 先写入 `gateway.sqlite`，再确认收到 Slack 事件。同一条消息的重复事件共用一个请求编号。会话按工作区、应用、拥有者、频道和线程隔离。
+- 模型通过 `send`、`react` 显式排队发送，每轮各限一次，只能发回原对话。最终模型文本留在内部。`log_query` 查看同一会话最近 20 条入站记录，`clock` 返回 UTC 时间。
+- `patrol_schedule` 在 1 秒到 30 天内安排一次检查，每轮最多一次，重启后补跑到期检查。巡视不能再次安排巡视。`context_status` 统计当前消息数，`context_reset` 携带交接说明开始新上下文，保留本地事件记录。
+- 重启继续未完成的收件和待发记录。发送前先标记为 `unknown`，收到成功回执后改为 `sent`。如果进程中断或回执丢失，可能漏发，需要人工核对，程序不会自动重发。模型执行失败的消息标为 `failed`，需重新提问。
+- 每个数据目录只运行一个进程。数据库包含未加密的历史消息和工作记录。当前仅支持文本，未开放 Shell 或本地文件工具。
+
 ## 源码入口
 
 - `src/main.ts` 解析命令行和请求编号。
 - `src/model.ts` 选择模拟模型或 OpenAI。密钥通过环境变量读取。
 - `src/agent.ts` 打开 SQLite 和 Harness，恢复根会话，提交消息，按提交记录读取回复并关闭运行时。
+- `src/gateway.ts` 管理收件、唤醒、恢复和发送状态。
+- `src/terminal.ts` 和 `src/slack.ts` 处理渠道交互，`src/tools.ts` 定义工具。
 - `test/cli.test.ts` 通过独立的 Node 进程验证持久化、请求去重和错误处理。
 
-运行 `npm run check` 检查类型，运行 `npm test` 执行离线测试。当前版本只支持终端文本对话，未启用文件、Shell 或聊天平台工具。
+运行 `npm run check` 检查类型，运行 `npm test` 执行离线测试。
