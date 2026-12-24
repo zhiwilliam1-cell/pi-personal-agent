@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { gateway, type Event } from "../src/gateway.ts";
-import { fromSlack } from "../src/slack.ts";
+import { fromSlack, withdrawnId } from "../src/slack.ts";
 
 function setup(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "gateway-"));
@@ -129,3 +129,50 @@ test("patrol survives shutdown and cannot reschedule itself", async t => {
   assert.deepEqual(options.replies, ["D1//react/eyes", "D1//send/checked"]);
   assert.deepEqual(seen, ["青山", "Scheduled check: check"]);
 });
+
+test("Slack deletions use the original timestamp and verify owner and workspace", () => {
+  const identity = { team: "T", owner: "U", bot: "B" };
+  const event = { type: "message", subtype: "message_deleted", channel: "C", ts: "9",
+    deleted_ts: "1", previous_message: { user: "U" } };
+  assert.equal(withdrawnId({ event, team_id: "T" }, identity), "C:1");
+  assert.equal(withdrawnId({ event, team_id: "other" }, identity), undefined);
+  assert.equal(withdrawnId({ event, team_id: "T" }, { ...identity, owner: "other" }), undefined);
+});
+
+test("withdrawn messages stay cancelled across restart and out-of-order redelivery", async t => {
+  const options = setup(t);
+  let app = gateway(options);
+  app.receive(dm);
+  app.withdraw(dm.id);
+  app.withdraw("later");
+  await app.close();
+  app = gateway(options);
+  app.receive(dm);
+  app.receive({ ...dm, id: "later" });
+  await app.drain();
+  await app.close();
+  assert.deepEqual(options.replies, []);
+});
+
+for (const withdrawn of ["a", "b"]) {
+  test("withdrawal of " + withdrawn + " invalidates an in-flight decision without losing the survivor", async t => {
+    const options = setup(t);
+    const decisions: string[] = [];
+    const app = gateway({
+      ...options,
+      judge: async text => {
+        decisions.push(text);
+        if (decisions.length === 1) app.withdraw(withdrawn);
+        return true;
+      },
+    });
+    const first = { ...dm, reason: "ambient" as const };
+    app.receive(first, Date.now() - 6000);
+    app.receive({ ...first, id: "b", text: "白云" }, Date.now() - 5000);
+    app.receive(first); // A duplicate must not delay the batch.
+    await app.drain();
+    await app.close();
+    assert.deepEqual(decisions, ["青山\n白云", withdrawn === "a" ? "白云" : "青山"]);
+    assert.equal(options.replies.length, 1);
+  });
+}

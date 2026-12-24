@@ -8,10 +8,18 @@ type Identity = { team: string; owner: string; bot: string };
 type Envelope = {
   team_id?: string;
   event?: {
+    deleted_ts?: string; previous_message?: { user?: string };
     type?: string; bot_id?: string; subtype?: string; user?: string; text?: string;
     channel?: string; channel_type?: string; ts?: string; thread_ts?: string;
   };
 };
+
+export function withdrawnId(body: Envelope, identity: Identity) {
+  const e = body.event;
+  if (body.team_id !== identity.team || e?.type !== "message" || e.subtype !== "message_deleted" ||
+      e.previous_message?.user !== identity.owner || !e.channel || !e.deleted_ts) return;
+  return e.channel + ":" + e.deleted_ts;
+}
 
 export function fromSlack(body: Envelope, identity: Identity): Event | undefined {
   const e = body.event;
@@ -70,6 +78,8 @@ export async function slack(directory: string) {
   });
   socket.on("slack_event", async ({ body, ack }) => {
     try {
+      const deleted = withdrawnId(body, identity);
+      if (deleted) app.withdraw(deleted);
       const event = fromSlack(body, identity);
       if (event) app.receive(event);
       await ack();
