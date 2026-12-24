@@ -3,19 +3,21 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { AssistantEntry, createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { compactionSettings } from "./compaction.ts";
 import { messaging, type Actions } from "./tools.ts";
 import { selectModel } from "./model.ts";
 
 type Options = { directory: string; demo: boolean };
 
 export async function openAgent(input: Options, actions?: Actions) {
+  const compaction = compactionSettings();
   const { models, model } = selectModel(input.demo, !!actions);
   await mkdir(input.directory, { recursive: true, mode: 0o700 });
   const file = join(input.directory, input.demo ? "demo.sqlite" : "agent.sqlite");
   const storage = await openNodeSqliteStorage(file, { prefix: "pi_" });
   const registry = createRegistry();
   if (actions) registry.install(messaging(actions, () => root));
-  const harness = await Harness.open(storage, { models, registry }, context);
+  const harness = await Harness.open(storage, { models, registry, settings: { compaction } }, context);
   let root: Awaited<ReturnType<typeof harness.root>>;
   try {
     root = await harness.root(context, { agent: { model } });

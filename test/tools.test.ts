@@ -37,6 +37,10 @@ test("the SDK executes the seven messaging tools and carries a handoff across re
   const result = await turn.wait(context);
   assert.equal(results.length, 6);
   assert.match(results.join(" "), /history marker/);
+  const clock = JSON.parse(JSON.parse(results.find(text => text.includes("unixMs"))!)[0].text);
+  assert.equal(clock.utc, new Date(clock.unixMs).toISOString());
+  assert.equal(clock.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  assert.ok(clock.local);
   assert.deepEqual(calls.sort(), [[30, "check"], ["react", "eyes"], ["send", "hello"]]);
   assert.match(JSON.stringify((await root.context(context)).messages), /handoff marker/);
   assert.equal(result.status, "unanswered");

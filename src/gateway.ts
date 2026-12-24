@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { compactionSettings } from "./compaction.ts";
 import { openAgent } from "./agent.ts";
 import type { Actions } from "./tools.ts";
 
@@ -24,6 +25,7 @@ type Options = {
 
 // One ordered worker per data directory. Persist before acknowledging a channel event.
 export function gateway(options: Options) {
+  compactionSettings(); // Reject invalid settings before accepting any events.
   mkdirSync(options.directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(options.directory, "gateway.sqlite"));
   db.exec(`
@@ -41,6 +43,28 @@ export function gateway(options: Options) {
     db.prepare("INSERT OR IGNORE INTO inbox(id,scope,event,due) VALUES(?,?,?,?)")
       .run(event.id, scope, JSON.stringify(event), due);
   }
+  // Keep a tombstone even when Slack delivers deletion before the original.
+  // A withdrawn batch member invalidates the judge's snapshot, including on restart.
+  function withdraw(id: string) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = db.prepare("SELECT state,batch FROM inbox WHERE id=?").get(id);
+      const leader = row?.state === "grouped" ? row.batch : id;
+      if (leader) {
+        const changed = db.prepare("UPDATE inbox SET state='pending',batch=NULL WHERE id=? AND state='judging'")
+          .run(leader).changes;
+        if (changed) db.prepare("UPDATE inbox SET state='pending',batch=NULL WHERE state='grouped' AND batch=?")
+          .run(leader);
+      }
+      db.prepare(`INSERT INTO inbox(id,scope,event,due,state) VALUES(?, '', '{}', 0, 'deleted')
+        ON CONFLICT(id) DO UPDATE SET state='deleted',event='{}',batch=NULL
+        WHERE state IN ('pending','grouped','silent','failed')`).run(id);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   // Freeze each group before the asynchronous judge runs. Later arrivals start a new batch.
   function batch(event: Event, scope: string) {
     const rows = db.prepare(`SELECT id,event FROM inbox WHERE state='pending'
@@ -48,8 +72,8 @@ export function gateway(options: Options) {
     const messages = rows.map(row => JSON.parse(String(row.event)).text).join("\n");
     db.exec("BEGIN IMMEDIATE");
     try {
-      const group = db.prepare("UPDATE inbox SET state='grouped' WHERE id=?");
-      for (const row of rows.slice(1)) group.run(row.id);
+      const group = db.prepare("UPDATE inbox SET state='grouped',batch=? WHERE id=?");
+      for (const row of rows.slice(1)) group.run(event.id, row.id);
       db.prepare("UPDATE inbox SET state='judging',batch=? WHERE id=?").run(messages, event.id);
       db.exec("COMMIT");
     } catch (error) {
@@ -83,16 +107,14 @@ export function gateway(options: Options) {
   };
 
   async function processEvent(event: Event, scope: string, status: string) {
-    if (status === "pending" && event.reason === "ambient") {
-      batch(event, scope);
-      status = "judging";
-    }
-    if (status === "judging" && !(await options.judge?.(event.text))) {
-      state.run("silent", event.id);
-      return;
+    if (status === "judging") {
+      const wake = await options.judge?.(event.text);
+      if (!wake) {
+        db.prepare("UPDATE inbox SET state='silent',batch=NULL WHERE id=? AND state='judging'").run(event.id);
+        return;
+      }
     }
     if (status !== "ready") {
-      state.run("running", event.id);
       if (scope !== activeScope) {
         await agent?.close();
         agent = undefined;
@@ -102,6 +124,8 @@ export function gateway(options: Options) {
       agent ??= await (options.open ?? openAgent)({
         directory: join(options.directory, scope), demo: options.demo,
       }, actions);
+      // Withdrawal may have invalidated the decision while the judge or agent was opening.
+      if (!db.prepare("UPDATE inbox SET state='running' WHERE id=? AND state=?").run(event.id, status).changes) return;
       await agent.submit(event.text, event.id);
       state.run("ready", event.id);
     }
@@ -129,10 +153,18 @@ export function gateway(options: Options) {
     for (let row; (row = next.get({ $now: Date.now() })); ) {
       const event: Event = JSON.parse(String(row.event));
       if (row.batch) event.text = String(row.batch);
+      let status = String(row.state);
       try {
-        await processEvent(event, String(row.scope), String(row.state));
+        if (status === "pending" && event.reason === "ambient") {
+          batch(event, String(row.scope));
+          status = "judging";
+        }
+        await processEvent(event, String(row.scope), status);
       } catch {
-        state.run("failed", event.id);
+        // Leave a cancelled snapshot alone, even when its judge rejected.
+        const failed = db.prepare(`UPDATE inbox SET state='failed' WHERE id=? AND state!='deleted'
+          AND NOT (state='pending' AND ?='judging')`).run(event.id, status);
+        if (!failed.changes) continue;
         console.error("处理失败，请检查模型和网络后重新提问", event.id);
       }
     }
@@ -142,7 +174,7 @@ export function gateway(options: Options) {
     return worker ??= work().finally(() => { worker = undefined; });
   }
   return {
-    receive, drain,
+    receive, withdraw, drain,
     async close() {
       await worker;
       await agent?.close();

@@ -40,8 +40,15 @@ export function messaging(actions: Actions, root: () => Conversation) {
         execute: async () => result(JSON.stringify(actions.history())),
       }),
       defineTool({
-        name: "clock", description: "Current UTC time.", parameters: obj({}), replay: "safe",
-        execute: async () => result(new Date().toISOString()),
+        name: "clock", description: "Local time, time zone, UTC and Unix milliseconds.", parameters: obj({}), replay: "safe",
+        execute: async () => {
+          const now = new Date();
+          const formatter = new Intl.DateTimeFormat("zh-CN", { dateStyle: "full", timeStyle: "long" });
+          return result(JSON.stringify({
+            local: formatter.format(now), timeZone: formatter.resolvedOptions().timeZone,
+            utc: now.toISOString(), unixMs: now.getTime(),
+          }));
+        },
       }),
       defineTool({
         name: "patrol_schedule", description: "Schedule one check in 1 to 2592000 seconds.",
