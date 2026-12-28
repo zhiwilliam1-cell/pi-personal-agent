@@ -176,3 +176,67 @@ for (const withdrawn of ["a", "b"]) {
     assert.equal(options.replies.length, 1);
   });
 }
+
+test("only one fresh mention in the same active thread can join a turn", async t => {
+  const options = setup(t);
+  const start = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const app = gateway({ ...options, open: async (_, actions) => ({
+    async submit(text, id, steer) {
+      calls.push([id, steer ? "steer" : "normal", text].join("/"));
+      if (id === "a") {
+        start.resolve();
+        await finish.promise;
+      }
+      if (!steer) actions!.queue("send", id);
+      return undefined;
+    },
+    async close() {},
+  }) });
+  const mention = { ...dm, thread: "t", reason: "mention" as const };
+  app.receive(mention);
+  const work = app.drain();
+  await start.promise;
+  app.receive({ ...mention, id: "other", thread: "other" });
+  app.receive({ ...mention, id: "b", text: "换成中文" });
+  app.receive({ ...mention, id: "b" });
+  app.receive({ ...mention, id: "c" });
+  assert.deepEqual(calls, ["a/normal/青山", "b/steer/[同一线程中有人再次 @ 你] 换成中文"]);
+  finish.resolve();
+  await work;
+  await app.close();
+  assert.deepEqual(options.replies, ["D1/t/send/a", "D1/other/send/other", "D1/t/send/c"]);
+});
+
+test("after send, keep mentions queued through graceful shutdown and resume once", async t => {
+  const options = setup(t);
+  const start = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let closed = 0;
+  const open: NonNullable<Parameters<typeof gateway>[0]["open"]> = async (_, actions) => ({
+    async submit(_, id, steer) {
+      assert.ok(!steer);
+      actions!.queue("send", id);
+      start.resolve();
+      await finish.promise;
+      return undefined;
+    },
+    async close() { closed++; },
+  });
+  const mention = { ...dm, reason: "mention" as const };
+  const app = gateway({ ...options, open });
+  app.receive(mention);
+  const work = app.drain();
+  await start.promise;
+  app.receive({ ...mention, id: "b" });
+  const closing = app.close();
+  finish.resolve();
+  await Promise.all([work, closing, app.close()]);
+  assert.equal(closed, 1);
+  assert.deepEqual(options.replies, ["D1//send/a"]);
+  const resumed = gateway({ ...options, open });
+  await resumed.drain();
+  await resumed.close();
+  assert.deepEqual(options.replies, ["D1//send/a", "D1//send/b"]);
+});
