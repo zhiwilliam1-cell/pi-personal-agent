@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { ConversationIdle } from "@earendil-works/pi-durable";
 import { compactionSettings } from "./compaction.ts";
 import { openAgent } from "./agent.ts";
 import type { Actions } from "./tools.ts";
@@ -40,8 +41,13 @@ export function gateway(options: Options) {
   `);
   function receive(event: Event, due = Date.now()) {
     const scope = createHash("sha256").update(JSON.stringify([event.channel, event.thread])).digest("hex");
-    db.prepare("INSERT OR IGNORE INTO inbox(id,scope,event,due) VALUES(?,?,?,?)")
-      .run(event.id, scope, JSON.stringify(event), due);
+    const inserted = db.prepare("INSERT OR IGNORE INTO inbox(id,scope,event,due) VALUES(?,?,?,?)")
+      .run(event.id, scope, JSON.stringify(event), due).changes;
+    if (inserted && event.reason === "mention" && scope === activeScope && accepting &&
+        !closing && !steering && !db.prepare("SELECT 1 FROM outbox WHERE id=? AND kind='send'").get(current.id)) {
+      state.run("running", event.id);
+      steering = steer(event);
+    }
   }
   // Keep a tombstone even when Slack delivers deletion before the original.
   // A withdrawn batch member invalidates the judge's snapshot, including on restart.
@@ -87,6 +93,26 @@ export function gateway(options: Options) {
   let current: Event;
   let activeScope = "";
   let agent: Awaited<ReturnType<typeof openAgent>> | undefined;
+  let accepting = false;
+  let steering: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
+
+  // A steer joins the current run and shares its reply. Keep its own durable
+  // request ID in case the process stops between admission and settlement.
+  async function steer(event: Event) {
+    try {
+      await agent!.submit("[同一线程中有人再次 @ 你] " + event.text, event.id, true);
+      state.run("done", event.id);
+    } catch (error) {
+      if (error instanceof ConversationIdle) {
+        state.run("pending", event.id);
+      } else {
+        state.run("failed", event.id);
+        console.error("补充消息处理失败", event.id);
+      }
+    }
+  }
+
   const actions: Actions = {
     queue(kind, value) {
       if (!value.trim() || value.length > 4000) throw Error("Invalid message length");
@@ -126,7 +152,14 @@ export function gateway(options: Options) {
       }, actions);
       // Withdrawal may have invalidated the decision while the judge or agent was opening.
       if (!db.prepare("UPDATE inbox SET state='running' WHERE id=? AND state=?").run(event.id, status).changes) return;
-      await agent.submit(event.text, event.id);
+      accepting = event.reason !== "patrol";
+      try {
+        await agent.submit(event.text, event.id);
+      } finally {
+        accepting = false;
+        await steering;
+        steering = undefined;
+      }
       state.run("ready", event.id);
     }
     for (const row of db.prepare("SELECT kind,value FROM outbox WHERE id=? AND state='queued'").all(event.id)) {
@@ -150,7 +183,7 @@ export function gateway(options: Options) {
         OR NOT EXISTS (SELECT 1 FROM inbox AS j WHERE j.scope=i.scope AND j.state='pending'
           AND json_extract(j.event,'$.reason')='ambient' AND j.due>$now-3000))
       ORDER BY (state='pending'),due,rowid LIMIT 1`);
-    for (let row; (row = next.get({ $now: Date.now() })); ) {
+    for (let row; !closing && (row = next.get({ $now: Date.now() })); ) {
       const event: Event = JSON.parse(String(row.event));
       if (row.batch) event.text = String(row.batch);
       let status = String(row.state);
@@ -171,14 +204,19 @@ export function gateway(options: Options) {
   }
   let worker: Promise<void> | undefined;
   function drain() {
+    if (closing) return closing;
     return worker ??= work().finally(() => { worker = undefined; });
   }
   return {
     receive, withdraw, drain,
-    async close() {
-      await worker;
-      await agent?.close();
-      db.close();
+    close() {
+      return closing ??= (async () => {
+        try {
+          await worker;
+        } finally {
+          try { await agent?.close(); } finally { db.close(); }
+        }
+      })();
     },
   };
 }

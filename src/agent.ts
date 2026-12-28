@@ -28,9 +28,10 @@ export async function openAgent(input: Options, actions?: Actions) {
     throw error;
   }
 
-  async function submit(message: string, requestId: string) {
+  async function submit(message: string, requestId: string, steer = false) {
     const submission = await root.submit({
-      type: "input", content: message, requestId, whenBusy: "followUp",
+      type: "input", content: message, requestId,
+      ...(steer ? { whenBusy: "steer" as const, whenIdle: "reject" as const } : { whenBusy: "followUp" as const }),
     }, context);
     const result = await submission.wait(context);
     // An explicit context_reset ends the current input without an assistant entry.

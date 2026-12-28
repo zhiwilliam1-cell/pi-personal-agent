@@ -46,3 +46,39 @@ test("the SDK executes the seven messaging tools and carries a handoff across re
   assert.equal(result.status, "unanswered");
   assert.equal(result.reason, "reset");
 });
+
+test("Pi Durable exposes a steer after the running tool round and rejects an idle steer", async t => {
+  const { ConversationIdle, defineExtension, defineTool } = await import("@earendil-works/pi-durable");
+  const { obj } = await import("@earendil-works/pi-schema");
+  const models = createModels();
+  const provider = fauxProvider();
+  models.setProvider(provider.provider);
+  const registry = createRegistry();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  registry.install(defineExtension({ name: "testing", tools: [defineTool({
+    name: "pause", description: "Wait", parameters: obj({}),
+    execute: async () => { started.resolve(); await release.promise; return {}; },
+  })] }));
+  let input = "";
+  provider.setResponses([
+    fauxAssistantMessage(fauxToolCall("pause", {}), { stopReason: "toolUse" }),
+    ({ messages }) => {
+      input = JSON.stringify(messages);
+      return fauxAssistantMessage("updated");
+    },
+  ]);
+  const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+  t.after(() => harness.close(context));
+  const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+  harness.resume();
+  const steer = () => root.submit({ type: "input", content: "use Chinese", whenBusy: "steer", whenIdle: "reject" }, context);
+  await assert.rejects(steer, ConversationIdle);
+  const first = await root.submit({ type: "input", content: "write" }, context);
+  await started.promise;
+  const second = await steer();
+  release.resolve();
+  assert.equal((await first.wait(context)).status, "done");
+  assert.equal((await second.wait(context)).status, "done");
+  assert.match(input, /use Chinese/);
+});
