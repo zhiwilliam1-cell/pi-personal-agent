@@ -276,7 +276,7 @@ npm start -- --bot work --demo --memory forget --id weekly
 
 命名助手运行在交互终端、本机常驻服务或 Slack 时，可以在私人直接对话中要求主助手把工作交给后台，例如“请在后台检查工作目录中的两份草稿，列出冲突点”。主助手仍可接收其他消息。单次命令不会启动后台任务。
 
-每个任务有独立的 Pi Durable 会话。子助手能上报进度，在助手允许访问工作目录时可读取文档。它没有写入、私人记忆、消息投递或继续委派的工具。最多同时执行两个任务，每步最多 32 轮工具调用。正式模式中的模型请求会消耗额度。
+每个任务有独立的 Pi Durable 会话。子助手能上报进度，在助手允许访问工作目录时可读取文档。内置工具不提供写入、私人记忆、消息投递或继续委派。单独授权的 MCP 服务可能有额外权限。最多同时执行两个任务，每步最多 32 轮工具调用。正式模式中的模型请求会消耗额度。
 
 - 主助手使用 `task` 的 `start`、`list`、`get`、`send`、`stop` 管理任务。可以指定模型和思考级别，省略时采用该步开始时的主助手配置。
 - 追加要求在当前步骤结束后按顺序处理。`waiting` 表示仍在排队的步骤数，`progress` 是子助手最后一次主动上报，`elapsedMs` 从创建时间算起，包含等待时间。
@@ -332,3 +332,35 @@ node src/main.ts --bot work --demo "/skill:brief 测试"
 - 支持视觉的模型会收到经过解码检查、方向校正和尺寸调整的图片。主助手最长边上限 2000 像素，判断模型上限 1568 像素，模型本身限制更小时取更小值。纯文本模型只接收图片说明。
 - UTF-8 文本按批提供摘录，主助手最多 24000 个字符，判断模型最多 4000 个字符。其他二进制文件仅提供元数据。
 - 原始文件缓存在本机 `gateway.sqlite`，未加密。主人可在原私聊线程中让助手通过 `read_attachment` 按文件编号重新查看。缓存有效期 30 天，启动处理及此后每日清理。收到撤回时移除对应缓存。已经提交给模型的内容和 SDK 对话历史不会随缓存自动删除。
+
+## MCP 服务与脚本调用
+
+命名助手使用 Pi 的 MCP 配置、认证和连接实现。先在本机检查服务来源、参数与权限。本地 stdio 服务会以当前用户身份运行进程，HTTP 服务会收到工具参数。服务可以拥有超出助手内置工作目录权限的能力，尤其要留意写入、发送和付费操作。
+
+在助手的 `bot.json` 中选择 `mcp` 权限，默认值为 `"off"`。
+
+| 值 | 可调用 MCP 的入口 |
+|---|---|
+| `off` | 关闭服务连接 |
+| `private` | 主人的直接对话和本机单次提问 |
+| `workers` | 上述入口及后台子助手 |
+
+群聊、巡视、命令、后台结果通知和演示模式不开放 MCP。命名助手的 `codemode` 工具在 QuickJS 工作线程中运行脚本，能调用当前会话获准使用的工具。MCP 工具只对脚本开放。模型按需发现服务的工具和资源，增删服务不会增删直接提供给模型的函数声明。配置为 `hidden` 的工具不会提供给脚本。
+
+### 管理服务
+
+```sh
+node src/main.ts --mcp --help
+node src/main.ts --mcp add notes -- node /absolute/path/to/server.mjs
+node src/main.ts --mcp add docs --url https://example.com/mcp
+node src/main.ts --mcp list --json
+node src/main.ts --mcp login docs
+node src/main.ts --mcp logout docs
+node src/main.ts --mcp remove docs
+```
+
+把示例路径和地址换成可信的实际服务。管理命令直接调用 Pi 的管理接口，独立于助手的 `mcp` 开关。`list` 会尝试连接服务，可能启动本地进程。默认配置为 `~/.pi/agent/mcp.json`，OAuth 登录状态由 Pi 保存在用户配置目录。
+
+使用 `node src/main.ts --bot work --mcp add notes --local -- node /absolute/path/to/server.mjs` 将配置写入该助手的 `workspace/.pi/mcp.json`。项目级配置仅在 Pi 已信任该工作目录时生效。通过 `node src/main.ts --bot work --mcp list` 检查。程序不会自动修改 Pi 的信任记录。
+
+主助手与获授权的后台任务复用连接。服务配置在下次授权唤醒时刷新。可以在服务条目中用 `timeout` 指定请求超时秒数。调用超时或断线后可能已产生外部效果，请先核对结果再决定是否重试。

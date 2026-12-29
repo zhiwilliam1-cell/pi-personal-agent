@@ -1,6 +1,7 @@
 import { closeCatalog, modelList, openCatalog, refreshProvider } from "./catalog.ts";
 import { supervise } from "./supervisor.ts";
 import { randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -9,9 +10,28 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--skills [--id 技能名]] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--mcp add|remove|list|login|logout] [--skills [--id 技能名]] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
+  const args = process.argv.slice(2);
+  const command = args.indexOf("--mcp");
+  if (command >= 0 && !args.slice(0, command).includes("--")) {
+    const prefix = parseArgs({
+      args: args.slice(0, command),
+      options: { bot: { type: "string" }, "data-dir": { type: "string" } },
+    }).values;
+    const mcpArgs = args.slice(command + 1);
+    const base = resolve(prefix["data-dir"] ?? join(homedir(), ".personal-agent"));
+    const flags = mcpArgs.includes("--") ? mcpArgs.slice(0, mcpArgs.indexOf("--")) : mcpArgs;
+    if (prefix["data-dir"]?.trim() === "" || prefix.bot === "" ||
+        (!prefix.bot && (prefix["data-dir"] !== undefined || flags.includes("-l") || flags.includes("--local")))) throw Error(usage);
+    const cwd = prefix.bot ? join(botDirectory(base, prefix.bot), "workspace") : process.cwd();
+    if (prefix.bot && (!lstatSync(cwd, { throwIfNoEntry: false })?.isDirectory() ||
+        !lstatSync(join(cwd, "..", "bot.json"), { throwIfNoEntry: false })?.isFile())) throw Error("找不到助手工作目录");
+    const { mcpCommand } = await import("./mcp.ts");
+    process.exitCode = await mcpCommand(cwd, mcpArgs);
+    return;
+  }
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {

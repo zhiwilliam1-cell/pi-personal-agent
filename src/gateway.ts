@@ -1,3 +1,4 @@
+import { mcpPool } from "./mcp.ts";
 import { attachments, type FetchFile } from "./attachments.ts";
 import { taskPool, childRunner, type RunStep } from "./tasks.ts";
 import { bindSlack } from "./conversation.ts";
@@ -117,10 +118,13 @@ export function gateway(options: Options) {
   let activeScope = "";
   let closing: Promise<void> | undefined;
 
+  const mcp = options.profile && !options.demo
+    ? mcpPool(options.profile().workspace, () => options.profile!().mcp ?? "off") : undefined;
   const pool = options.profile && !options.singleId
-    ? taskPool(db, options.demo, options.runChild ?? childRunner(options.directory, options.demo, options.profile))
+    ? taskPool(db, options.demo, options.runChild ?? childRunner(options.directory, options.demo, options.profile, mcp))
     : undefined;
   const actions: Actions = {
+    mcp,
     attachment: options.fetchFile ? id => {
       if (current.reason !== "direct") throw Error("仅限当前私聊");
       return media.get(activeScope, id);
@@ -275,7 +279,9 @@ export function gateway(options: Options) {
           await media.close();
         } finally {
           try { await bot.close(); } finally {
-            try { await pool?.close(); } finally { db.close(); }
+            try { await pool?.close(); } finally {
+              try { await mcp?.close(); } finally { db.close(); }
+            }
           }
         }
       })();

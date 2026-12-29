@@ -70,3 +70,7 @@ export function modelList(provider?: string) {
     ...models.getModelsOfType("classifier", provider).map(m => [m.provider + "/" + m.id, "classifier"].join("\t")),
   ].sort();
 }
+
+export async function providerToken(provider: string) {
+  return (await runtime?.getAuth(provider))?.auth.apiKey;
+}
