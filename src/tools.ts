@@ -6,6 +6,7 @@ import { obj, str, num, opt } from "@earendil-works/pi-schema";
 const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
 
 export interface Actions {
+  skillCommand?(): string | undefined;
   pendingTasks?(): string | undefined;
   task?(call: string, input: TaskRequest): unknown;
   localAnswer?(): boolean;

@@ -9,12 +9,13 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--skills [--id 技能名]] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      skills: { type: "boolean" },
       tasks: { type: "boolean" },
       memory: { type: "string" },
       expires: { type: "string" },
@@ -51,6 +52,21 @@ async function main() {
   const controls = [values.activity, values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
   if (!values.init && (values.model !== undefined || values.judge !== undefined)) throw Error(usage);
   if ((values.provider !== undefined && !values.models) || (values.refresh && !values.provider)) throw Error(usage);
+  if (values.skills) {
+    if (!values.bot || values.tasks || modes.length || controls.length || message || values.models || values.service !== undefined ||
+        values.memory !== undefined || values.expires !== undefined || values.id?.trim() === "") throw Error(usage);
+    await openCatalog();
+    const profile = watchProfile(directory)();
+    const { resources } = await import("./skills.ts");
+    const local = resources({
+      cwd: profile.workspace, allowed: () => profile.skills !== false,
+      canRead: () => profile.workspaceAccess !== "off", command: () => values.id,
+    });
+    if (values.id) return console.log(await local.load(values.id));
+    const { skills, notices } = await local.scan();
+    return console.log(JSON.stringify({ skills: skills.map(({ name, description, filePath, disableModelInvocation }) =>
+      ({ name, description, filePath, manual: disableModelInvocation })), notices }, null, 2));
+  }
   if (values.tasks) {
     if (!values.bot || modes.length || controls.length || message || values.models || values.service !== undefined ||
         values.memory !== undefined || values.expires !== undefined || values.id?.trim() === "") throw Error(usage);

@@ -50,7 +50,7 @@ test("reload between turns keeps the last valid configuration and updates the sa
   write({ name: "new", model: "missing-model" });
   await turn("4");
   write({ name: "new", thinking: "high" });
-  writeFileSync(join(directory, "persona.md"), "新身份");
+  writeFileSync(join(directory, "AGENTS.md"), "新身份");
   await turn("5");
   await app.close();
   assert.equal(profile().persona, "新身份");

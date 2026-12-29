@@ -72,6 +72,9 @@ export function workspace(root: string, access: Access, allowed: () => boolean =
 
 export function fileTools(root: string, access: Access, allowed?: () => boolean) {
   if (access === "off") return [];
+  function writable(name: string) {
+    if (/^(agents(?:\.override)?|claude)\.md$/i.test(name)) throw Error("请在本机编辑助手指令");
+  }
   const files = workspace(root, access, allowed);
   const reads = [
     defineTool({
@@ -88,12 +91,12 @@ export function fileTools(root: string, access: Access, allowed?: () => boolean)
     defineTool({
       name: "write", description: "Create a new .md, .txt, .csv or .json workspace file. No directories or overwrites.",
       parameters: obj({ name: str(), text: str() }),
-      execute: async ({ name, text }) => { files.write(name, text); return result("Created"); },
+      execute: async ({ name, text }) => { writable(name); files.write(name, text); return result("Created"); },
     }),
     defineTool({
       name: "edit", description: "Replace one unique literal in a workspace document.",
       parameters: obj({ name: str(), before: str(), after: str() }),
-      execute: async ({ name, before, after }) => { files.edit(name, before, after); return result("Updated"); },
+      execute: async ({ name, before, after }) => { writable(name); files.edit(name, before, after); return result("Updated"); },
     }),
   ];
 }
