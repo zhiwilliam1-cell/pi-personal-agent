@@ -197,3 +197,23 @@ node src/main.ts --bot work --activity
 使用 `--bot` 的常驻助手在渠道准备好前显示 `starting`。Slack 启动遇到临时网络错误或服务端 5xx 错误时，先关闭本轮资源，再等待一分钟重试。遇到限流时等待至少一分钟，并遵守更长的服务端等待时间。此时 `--status` 显示 `retrying`、尝试次数、原因分类及下次尝试的 UTC 时间。可以用 `--stop` 取消等待。成功后状态变为 `running` 并移除上一次失败信息。
 
 缺失令牌、认证失败或配置无效时直接退出。成功启动后的断线由渠道管理，启动重试不会重新执行已经运行的会话。此机制依赖当前 Node 进程仍然存活。
+
+## 一个助手，多个终端
+
+先创建一个命名助手，在第一个终端运行常驻进程。
+
+```sh
+node src/main.ts --bot work --init
+node src/main.ts --bot work --serve --demo
+```
+
+在其他终端运行下列命令。交互式聊天用 `/exit` 断开，助手继续运行。
+
+```sh
+node src/main.ts --bot work --chat --demo --id intro "项目代号是青山"
+node src/main.ts --bot work --chat --demo
+node src/main.ts --bot work --replies --demo
+node src/main.ts --bot work --stop
+```
+
+使用真实模型时，在服务和客户端同时去掉 `--demo`。两者复用各自的交互式终端会话。客户端通过本机 SQLite 投递，服务无需开放网络端口。相同编号和内容只执行一次，同一编号更换内容会被拒绝。单次等待上限五分钟，超时不会取消任务。通过 `--replies` 查看最近 20 条本地投递，包括巡视结果。目录内的记录未加密，请限制其他用户访问。
