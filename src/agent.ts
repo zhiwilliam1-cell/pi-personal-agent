@@ -1,27 +1,33 @@
+import type { Profile } from "./profile.ts";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { ConversationIdle, AssistantEntry, createRegistry, Harness } from "@earendil-works/pi-durable";
+import { ConversationIdle, AssistantEntry, defineExtension, section, createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { compactionSettings } from "./compaction.ts";
 import { messaging, type Actions } from "./tools.ts";
 import { selectModel } from "./model.ts";
 
-type Options = { directory: string; demo: boolean };
+type Options = { directory: string; demo: boolean; profile?: Profile };
 
 export async function openAgent(input: Options, actions?: Actions) {
   const compaction = compactionSettings();
-  const { models, model } = selectModel(input.demo, !!actions);
+  const { models, model } = selectModel(input.demo, !!actions, input.profile?.model);
   await mkdir(input.directory, { recursive: true, mode: 0o700 });
   const file = join(input.directory, input.demo ? "demo.sqlite" : "agent.sqlite");
   const storage = await openNodeSqliteStorage(file, { prefix: "pi_" });
   const registry = createRegistry();
+  const profile = input.profile;
+  if (profile) registry.install(defineExtension({
+    name: "identity",
+    sections: [section("identity", () => [profile.name, profile.persona, profile.responsibilities].join("\n"))],
+  }));
   if (actions) registry.install(messaging(actions, () => root));
   const harness = await Harness.open(storage, { models, registry, settings: { compaction } }, context);
   let root: Awaited<ReturnType<typeof harness.root>>;
   try {
     root = await harness.root(context, { agent: { model } });
-    await root.configure({ model }, context);
+    await root.configure({ model, thinkingLevel: profile?.thinking }, context);
     harness.resume();
   } catch (error) {
     await harness.close(context);

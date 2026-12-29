@@ -1,11 +1,12 @@
+import type { Profile, ProfileSource } from "./profile.ts";
 import { join } from "node:path";
 import { openAgent, trySteer } from "./agent.ts";
 import type { Event } from "./channel.ts";
 import type { Actions } from "./tools.ts";
 import { selectModel } from "./model.ts";
 
-export function createJudge(demo: boolean, responsibilities?: string) {
-  const { models, model } = selectModel(demo);
+export function createJudge(demo: boolean, responsibilities?: string, modelId?: string) {
+  const { models, model } = selectModel(demo, false, modelId);
   const judgeModel = models.getModel(model.provider, model.modelId)!;
   if (!responsibilities) return;
   return async (text: string) => {
@@ -22,28 +23,41 @@ export function createJudge(demo: boolean, responsibilities?: string) {
 export type BotOptions = {
   directory: string;
   demo: boolean;
+  profile?: ProfileSource;
   judge?: (text: string) => Promise<boolean>;
   open?: typeof openAgent;
 };
 
 export function createBot(options: BotOptions, actions: Actions) {
+  let profile: Profile | undefined;
+  let openedWith: Profile | undefined;
+  let judge = options.judge;
   let scope: string | undefined;
   let agent: Awaited<ReturnType<typeof openAgent>> | undefined;
   let accepting = false;
   let steering: Promise<void> | undefined;
 
   return {
+    refresh() {
+      const next = options.profile?.();
+      if (next && profile !== next) {
+        judge = next.responsibilities ? createJudge(options.demo, next.responsibilities, next.model) : options.judge;
+        profile = next;
+      }
+      return profile;
+    },
     async shouldWake(event: Event) {
-      return event.reason !== "ambient" || !!(await options.judge?.(event.text));
+      return event.reason !== "ambient" || !!(await judge?.(event.text));
     },
     async prepare(nextScope: string) {
-      if (scope !== nextScope) {
+      if (scope !== nextScope || openedWith !== profile) {
         await agent?.close();
         agent = undefined;
         scope = nextScope;
+        openedWith = profile;
       }
       agent ??= await (options.open ?? openAgent)({
-        directory: join(options.directory, nextScope), demo: options.demo,
+        directory: join(options.directory, nextScope), demo: options.demo, profile,
       }, actions);
     },
     async run(event: Event) {

@@ -21,6 +21,9 @@ export function gateway(options: Options) {
     );
     CREATE INDEX IF NOT EXISTS pending_events ON inbox(state,due);
     CREATE INDEX IF NOT EXISTS history ON inbox(scope,due);
+    CREATE TABLE IF NOT EXISTS patrol_clock(
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), started INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS outbox(
       id TEXT, kind TEXT, value TEXT, state TEXT DEFAULT 'queued', PRIMARY KEY(id,kind)
     );
@@ -114,6 +117,10 @@ export function gateway(options: Options) {
       await bot.prepare(scope);
       // Withdrawal may have invalidated the decision while the judge or agent was opening.
       if (!db.prepare("UPDATE inbox SET state='running' WHERE id=? AND state=?").run(event.id, status).changes) return;
+      if (event.reason === "patrol") {
+        // A late explicit check counts at execution time, not its original due time.
+        db.prepare("INSERT OR REPLACE INTO patrol_clock VALUES(1,?)").run(Date.now());
+      }
       await bot.run(event);
       state.run("ready", event.id);
     }
@@ -131,14 +138,35 @@ export function gateway(options: Options) {
     state.run("done", event.id);
   }
 
+  // Only use a direct conversation as a fallback destination. An explicit
+  // scheduled check takes precedence, including while the process is offline.
+  function patrol(minutes: number, now: number) {
+    if (!minutes) return;
+    if (db.prepare("SELECT 1 FROM inbox WHERE state IN ('pending','judging','running','ready') LIMIT 1").get()) return;
+    const last = db.prepare(`SELECT event,due FROM inbox WHERE state='done'
+      AND json_extract(event,'$.reason')='direct' ORDER BY due DESC,rowid DESC LIMIT 1`).get();
+    if (!last) return;
+    const check = db.prepare("SELECT started FROM patrol_clock").get();
+    const anchor = Math.max(Number(last.due), Number(check?.started ?? 0));
+    if (now - anchor < minutes * 60000) return;
+    const target: Event = JSON.parse(String(last.event));
+    receive({ ...target, id: "patrol:idle:" + anchor, ts: "", reason: "patrol",
+      text: "Review outstanding responsibilities. Send a message only for useful new findings." }, now);
+  }
+
   async function work() {
     const next = db.prepare(`SELECT event,scope,state,batch FROM inbox AS i
       WHERE state IN ('pending','judging','running','ready') AND due<=$now
-      AND (state!='pending' OR json_extract(event,'$.reason')!='ambient' OR due<=$now-20000
+      AND (state!='pending' OR json_extract(event,'$.reason')!='ambient' OR due<=$now-$maximum
         OR NOT EXISTS (SELECT 1 FROM inbox AS j WHERE j.scope=i.scope AND j.state='pending'
-          AND json_extract(j.event,'$.reason')='ambient' AND j.due>$now-3000))
+          AND json_extract(j.event,'$.reason')='ambient' AND j.due>$now-$quiet))
       ORDER BY (state='pending'),due,rowid LIMIT 1`);
-    for (let row; !closing && (row = next.get({ $now: Date.now() })); ) {
+    while (!closing) {
+      const profile = bot.refresh();
+      const now = Date.now();
+      patrol(profile?.fallbackWakeMinutes ?? 0, now);
+      const row = next.get({ $now: now, $maximum: profile?.debounceMaxMs ?? 20000, $quiet: profile?.debounceMs ?? 3000 });
+      if (!row) break;
       const event: Event = JSON.parse(String(row.event));
       if (row.batch) event.text = String(row.batch);
       let status = String(row.state);
