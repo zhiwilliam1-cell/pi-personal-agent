@@ -43,7 +43,7 @@ function required(name: string) {
   return value;
 }
 
-export async function slack(directory: string, profile?: ProfileSource) {
+export async function slack(directory: string, profile?: ProfileSource, signal?: AbortSignal) {
   const owner = required("SLACK_OWNER_ID");
   const appToken = required("SLACK_APP_TOKEN");
   const token = required("SLACK_BOT_TOKEN");
@@ -82,12 +82,15 @@ export async function slack(directory: string, profile?: ProfileSource) {
       console.error("Slack 已连接");
     },
     async listen() {
+      if (signal?.aborted) return;
       await new Promise<void>(resolve => {
         const stop = () => {
+          signal?.removeEventListener("abort", stop);
           process.off("SIGINT", stop);
           process.off("SIGTERM", stop);
           resolve();
         };
+        signal?.addEventListener("abort", stop, { once: true });
         process.once("SIGTERM", stop);
         process.once("SIGINT", stop);
       });

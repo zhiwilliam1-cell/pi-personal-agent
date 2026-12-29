@@ -5,6 +5,7 @@ import { obj, str, num } from "@earendil-works/pi-schema";
 const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
 
 export interface Actions {
+  allowFiles?(): boolean;
   queue(kind: "send" | "react", value: string): void;
   history(): unknown;
   schedule(seconds: number, task: string): void;
