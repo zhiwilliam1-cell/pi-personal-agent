@@ -217,3 +217,24 @@ node src/main.ts --bot work --stop
 ```
 
 使用真实模型时，在服务和客户端同时去掉 `--demo`。两者复用各自的交互式终端会话。客户端通过本机 SQLite 投递，服务无需开放网络端口。相同编号和内容只执行一次，同一编号更换内容会被拒绝。单次等待上限五分钟，超时不会取消任务。通过 `--replies` 查看最近 20 条本地投递，包括巡视结果。目录内的记录未加密，请限制其他用户访问。
+
+## 用户级后台服务
+
+使用 Node.js 24 或更高版本，在固定目录完成构建。以下示例为已经初始化的 `work` 助手安装本地终端服务。先预览配置，只有 `install` 才会注册登录启动项。
+
+```sh
+npm run build
+node dist/main.js --bot work --service preview --demo
+node dist/main.js --bot work --service install --demo
+node dist/main.js --bot work --service status
+node dist/main.js --bot work --status
+node dist/main.js --bot work --chat --demo "你好"
+node dist/main.js --bot work --service stop
+node dist/main.js --bot work --service start
+node dist/main.js --bot work --service uninstall
+```
+
+- macOS 使用当前用户的 LaunchAgent。Linux 使用 systemd 用户单元。Windows 使用任务计划程序的用户登录触发器。均无需注册系统级服务。
+- `--service status` 检查注册或加载状态，`--status` 查询实际助手进程。安装后等待进程进入 running 再连接。使用 `--stop` 可以先让当前工作完成，再移除登录启动项。
+- 服务使用安装时的 Node、程序和数据目录绝对路径。移动目录、更换 Node 或切换演示和在线模式前先卸载，再从新位置安装。卸载会保留助手资料和会话。
+- 真实模型模式去掉安装和聊天命令中的 `--demo`。用户级服务通常不继承交互式终端环境，请使用该用户已有的 Pi 登录或受信任的 Pi 模型配置。服务定义不写入密钥。当前服务运行本地 `--serve` 渠道，与同一编号的 Slack 进程互斥。
