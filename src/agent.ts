@@ -1,3 +1,4 @@
+import { scripts, type McpPool } from "./mcp.ts";
 import { contents, type Loaded } from "./attachments.ts";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
@@ -14,6 +15,7 @@ import { messaging, type Actions } from "./tools.ts";
 import { selectModel } from "./model.ts";
 
 type Worker = {
+  mcp?: McpPool;
   model: string; thinking: ModelThinkingLevel; workspace: string; canRead(): boolean;
   skillsAllowed(): boolean;
   signal: AbortSignal; progress(text: string): void;
@@ -60,6 +62,13 @@ export async function openAgent(input: Options, actions?: Actions) {
     ],
   }));
   if (actions) registry.install(messaging(actions, () => root, selected));
+  const mcp = worker?.mcp ?? actions?.mcp;
+  async function refreshMcp() {
+    if (mcp) registry.install(await mcp.extension(!!worker, () => !!worker || !!actions?.allowFiles?.()));
+  }
+  if (profile || worker) registry.install(scripts());
+  await refreshMcp();
+  let first = true;
   const harness = await Harness.open(storage, { models, registry, settings: { compaction } }, context);
   let root: Awaited<ReturnType<typeof harness.root>>;
   try {
@@ -73,6 +82,8 @@ export async function openAgent(input: Options, actions?: Actions) {
   }
 
   async function submit(message: string, requestId: string, steer = false, files: Loaded[] = []) {
+    if (!first && !steer) await refreshMcp();
+    first = false;
     localId = requestId;
     const submission = await root.submit({
       type: "input", content: files.length ? await contents(message, files, selected) : message, requestId,

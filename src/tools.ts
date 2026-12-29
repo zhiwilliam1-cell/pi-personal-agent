@@ -8,6 +8,7 @@ import { obj, str, num, opt } from "@earendil-works/pi-schema";
 const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
 
 export interface Actions {
+  mcp?: import("./mcp.ts").McpPool;
   attachment?(id: string): Loaded;
   skillCommand?(): string | undefined;
   pendingTasks?(): string | undefined;

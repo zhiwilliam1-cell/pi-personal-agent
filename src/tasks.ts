@@ -36,13 +36,14 @@ export function inspectTasks(directory: string, id?: string) {
   } finally { db.close(); }
 }
 
-export function childRunner(directory: string, demo: boolean, profile: ProfileSource): RunStep {
+export function childRunner(directory: string, demo: boolean, profile: ProfileSource, mcp?: import("./mcp.ts").McpPool): RunStep {
   return async (step, progress, signal) => {
     const settings = profile();
     signal.throwIfAborted();
     const child = await openAgent({
       directory: join(directory, "children", step.id), demo,
       worker: {
+        mcp,
         model: step.model ?? settings.model, thinking: step.thinking ?? settings.thinking,
         skillsAllowed: () => profile().skills !== false,
         progress, workspace: settings.workspace, canRead: () => profile().workspaceAccess !== "off", signal,
