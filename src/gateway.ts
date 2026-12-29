@@ -39,7 +39,7 @@ export function gateway(options: Options) {
     const { scope, inserted } = enqueue(db, event, due);
     if (inserted && !closing && current && scope === activeScope &&
         !db.prepare("SELECT 1 FROM outbox WHERE id=? AND kind='send'").get(current.id)) {
-      bot.offer(event, scope, value => state.run(value, event.id));
+      bot.offer(event, options.profile ? scope + "-public" : scope, value => state.run(value, event.id));
     }
   }
   // Keep a tombstone even when Slack delivers deletion before the original.
@@ -88,6 +88,7 @@ export function gateway(options: Options) {
   let closing: Promise<void> | undefined;
 
   const actions: Actions = {
+    memorySource: () => current.reason === "direct" ? current.id : undefined,
     allowFiles: () => current.reason === "direct",
     queue(kind, value) {
       if (!value.trim() || value.length > 4000) throw Error("Invalid message length");
@@ -97,7 +98,8 @@ export function gateway(options: Options) {
     },
     history() {
       return db.prepare(`SELECT json_extract(event,'$.text') AS text, due FROM inbox
-        WHERE scope=? AND due<=? ORDER BY due DESC,rowid DESC LIMIT 20`).all(activeScope, Date.now());
+        WHERE scope=? AND due<=? AND (? OR json_extract(event,'$.reason') != 'direct')
+        ORDER BY due DESC,rowid DESC LIMIT 20`).all(activeScope, Date.now(), Number(!options.profile || current.reason === "direct"));
     },
     schedule(seconds, task) {
       if (!Number.isInteger(seconds) || seconds < 1 || seconds > 2592000 || !task.trim() || current.reason === "patrol")
@@ -120,7 +122,9 @@ export function gateway(options: Options) {
     if (status !== "ready") {
       current = event;
       activeScope = scope;
-      await bot.prepare(scope);
+      // SDK transcripts retain earlier system sections. Never replay a private
+      // transcript for a different audience, even with identical channel IDs.
+      await bot.prepare(options.profile && event.reason !== "direct" ? scope + "-public" : scope);
       // Withdrawal may have invalidated the decision while the judge or agent was opening.
       if (!db.prepare("UPDATE inbox SET state='running' WHERE id=? AND state=?").run(event.id, status).changes) return;
       if (event.reason === "patrol") {

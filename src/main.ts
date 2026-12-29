@@ -9,12 +9,14 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      memory: { type: "string" },
+      expires: { type: "string" },
       models: { type: "boolean" },
       refresh: { type: "boolean" },
       provider: { type: "string" },
@@ -48,6 +50,21 @@ async function main() {
   const controls = [values.activity, values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
   if (!values.init && (values.model !== undefined || values.judge !== undefined)) throw Error(usage);
   if ((values.provider !== undefined && !values.models) || (values.refresh && !values.provider)) throw Error(usage);
+  if (values.memory !== undefined) {
+    if (!values.bot || values.models || values.service !== undefined || modes.length || controls.length ||
+        (values.memory !== "save" && (message || values.expires !== undefined))) throw Error(usage);
+    await openCatalog();
+    watchProfile(directory);
+    const { memory } = await import("./memory.ts");
+    const store = memory(directory, values.demo, () => "local-cli");
+    const id = values.id;
+    if (values.memory === "save" && id) return console.log(JSON.stringify(store.save(id, message, values.expires)));
+    if (values.memory === "get" && id) return console.log(JSON.stringify(store.get(id)));
+    if (values.memory === "forget" && id) return console.log(JSON.stringify(store.forget(id)));
+    if (["list", "rebuild"].includes(values.memory) && id === undefined) return console.log(JSON.stringify(store.rebuild()));
+    throw Error(usage);
+  }
+  if (values.expires !== undefined) throw Error(usage);
   if (values.service !== undefined) {
     if (!values.bot || values.models || modes.length || controls.length || message || values.id !== undefined) throw Error(usage);
     const { service } = await import("./service.ts");

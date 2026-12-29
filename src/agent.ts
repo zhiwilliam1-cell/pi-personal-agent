@@ -1,7 +1,8 @@
 import { fileTools } from "./workspace.ts";
 import type { Profile } from "./profile.ts";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { privateMemory } from "./memory.ts";
+import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { ConversationIdle, AssistantEntry, defineExtension, section, createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -20,10 +21,14 @@ export async function openAgent(input: Options, actions?: Actions) {
   const storage = await openNodeSqliteStorage(file, { prefix: "pi_" });
   const registry = createRegistry();
   const profile = input.profile;
+  let localId: string | undefined;
+  const memories = profile && profile.autoMemory !== false
+    ? privateMemory(dirname(profile.workspace), input.demo, () => actions ? actions.memorySource?.() : localId)
+    : undefined;
   if (profile) registry.install(defineExtension({
     name: "identity",
-    tools: fileTools(profile.workspace, profile.workspaceAccess, actions?.allowFiles),
-    sections: [section("identity", () => [profile.name, profile.persona, profile.responsibilities].join("\n"))],
+    tools: [...fileTools(profile.workspace, profile.workspaceAccess, actions?.allowFiles), ...memories?.tools ?? []],
+    sections: [...(memories ? [memories.prompt] : []), section("identity", () => [profile.name, profile.persona, profile.responsibilities].join("\n"))],
   }));
   if (actions) registry.install(messaging(actions, () => root));
   const harness = await Harness.open(storage, { models, registry, settings: { compaction } }, context);
@@ -38,6 +43,7 @@ export async function openAgent(input: Options, actions?: Actions) {
   }
 
   async function submit(message: string, requestId: string, steer = false) {
+    localId = requestId;
     const submission = await root.submit({
       type: "input", content: message, requestId,
       ...(steer ? { whenBusy: "steer" as const, whenIdle: "reject" as const } : { whenBusy: "followUp" as const }),

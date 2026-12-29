@@ -44,6 +44,7 @@ test("reload between turns keeps the last valid configuration and updates the sa
   await turn("1");
   writeFileSync(file, "{");
   await turn("2");
+  assert.equal(profile().autoMemory, false);
   write({ name: "new", debounceMs: 100, debounceMaxMs: 1 });
   await turn("3");
   write({ name: "new", model: "missing-model" });
@@ -55,8 +56,9 @@ test("reload between turns keeps the last valid configuration and updates the sa
   assert.equal(profile().persona, "新身份");
   assert.equal(profile().thinking, "high");
   assert.deepEqual(seen, ["work", "work", "work", "work", "new"]);
-  assert.equal(opened.length, 2);
-  assert.equal(opened[0], opened[1]);
+  // Invalid config disables memory, then valid config restores the extension.
+  assert.equal(opened.length, 3);
+  assert.equal(new Set(opened).size, 1);
 });
 
 test("idle checks coalesce missed periods, defer to explicit checks and only target direct messages", async t => {
@@ -120,10 +122,17 @@ test("only direct turns may access files, including when switching between reaso
   const { directory, profile, write } = setup(t);
   write({ workspaceAccess: "write", debounceMs: 0, debounceMaxMs: 0 });
   const permissions: boolean[] = [];
+  const scopes: string[] = [];
+  const origins: (string | undefined)[] = [];
   const app = gateway({
     directory, demo: true, profile, judge: async () => true, deliver: async () => {},
     open: async (_, actions) => ({
-      async submit() { permissions.push(actions!.allowFiles!()); return undefined; },
+      async submit() {
+        scopes.push(_.directory);
+        origins.push(actions!.memorySource!());
+        permissions.push(actions!.allowFiles!());
+        return undefined;
+      },
       async close() {},
     }),
   });
@@ -132,5 +141,8 @@ test("only direct turns may access files, including when switching between reaso
     await app.drain();
   }
   await app.close();
+  assert.notEqual(scopes[0], scopes[1]);
+  assert.equal(scopes[0], scopes[4]);
+  assert.deepEqual(origins, ["0", undefined, undefined, undefined, "4"]);
   assert.deepEqual(permissions, [true, false, false, false, true]);
 });
