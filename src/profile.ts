@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { defaultModel, validateModels } from "./catalog.ts";
 
 export type Profile = {
+  autoMemory?: boolean;
   workspace: string;
   workspaceAccess: Access;
   name: string;
@@ -47,7 +48,8 @@ function readProfile(directory: string): Profile {
   let value;
   try { value = JSON.parse(read("bot.json")); } catch { throw Error("无法读取或解析 bot.json"); }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("bot.json 必须是对象");
-  const fields = ["workspaceAccess", "judge", "name", "model", "thinking", "debounceMs", "debounceMaxMs", "fallbackWakeMinutes"];
+  if (value.autoMemory !== undefined && typeof value.autoMemory !== "boolean") throw Error("autoMemory 无效");
+  const fields = ["autoMemory", "workspaceAccess", "judge", "name", "model", "thinking", "debounceMs", "debounceMaxMs", "fallbackWakeMinutes"];
   if (Object.keys(value).some(k => !fields.includes(k))) throw Error("bot.json 包含未知字段");
   if (typeof value.name !== "string" || !value.name.trim()) throw Error("name 不能为空");
   if (!["off", "low", "medium", "high"].includes(value.thinking)) throw Error("thinking 无效");
@@ -75,7 +77,7 @@ export function watchProfile(directory: string, online = false) {
     } catch (cause) {
       if (!active) throw cause;
       // Retain the previous identity, but never prolong file access on a bad update.
-      if (active.workspaceAccess !== "off") active = { ...active, workspaceAccess: "off" };
+      if (active.workspaceAccess !== "off" || active.autoMemory !== false) active = { ...active, workspaceAccess: "off", autoMemory: false };
       const message = cause instanceof Error ? cause.message : "配置错误";
       if (message !== error) console.error("沿用上次有效配置，文件权限已关闭", message);
       error = message;

@@ -238,3 +238,19 @@ node dist/main.js --bot work --service uninstall
 - `--service status` 检查注册或加载状态，`--status` 查询实际助手进程。安装后等待进程进入 running 再连接。使用 `--stop` 可以先让当前工作完成，再移除登录启动项。
 - 服务使用安装时的 Node、程序和数据目录绝对路径。移动目录、更换 Node 或切换演示和在线模式前先卸载，再从新位置安装。卸载会保留助手资料和会话。
 - 真实模型模式去掉安装和聊天命令中的 `--demo`。用户级服务通常不继承交互式终端环境，请使用该用户已有的 Pi 登录或受信任的 Pi 模型配置。服务定义不写入密钥。当前服务运行本地 `--serve` 渠道，与同一编号的 Slack 进程互斥。
+
+### 私人长期记忆
+
+完成 `--bot work --init` 后即可离线管理。下面的命令使用演示目录。移除所有命令中的 `--demo` 可管理正式数据。
+
+```sh
+npm start -- --bot work --demo --memory save --id weekly --expires 2099-12-31 "周报先列结论"
+npm start -- --bot work --demo --memory list
+npm start -- --bot work --demo --memory get --id weekly
+npm start -- --bot work --demo --memory rebuild
+npm start -- --bot work --demo --memory forget --id weekly
+```
+
+每个助手独立使用 `memory/` 和 `demo-memory/`。每条 Markdown 的首行保留请求来源、UTC 写入时间和可选到期日。可直接编辑正文。同一编号再次保存会替换内容和有效期。到期日当天仍有效，次日开始从新索引和查询中隐藏，文件保留至手动删除。`MEMORY.md` 自动生成，最多 200 行、25000 字节。列表报告过期、损坏和超出索引容量的数量。
+
+命名助手默认在本机直接对话和已验证的 Slack 主人私聊中将索引提供给模型，可按请求调用 memory_save、memory_get、memory_forget。请勿保存密钥。bot.json 中设置 `"autoMemory": false` 可关闭模型的记忆工具和索引注入，仍可用本地命令管理。群聊与巡查使用独立于私聊的会话，升级后这些会话从新上下文开始。换页时由 Pi Durable 将交接说明保存在当前会话中。遗忘、过期和关闭记忆都不会清除已写入聊天历史的内容。
