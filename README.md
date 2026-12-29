@@ -73,13 +73,30 @@ npm start -- --interactive
 
 例如 `PI_RESERVE_TOKENS=32768 PI_BACKGROUND_TOKENS=0 npm start -- --interactive`。请按模型窗口大小设置，预留过多会导致频繁压缩。
 
+## 离线回放消息
+
+本地事件渠道从标准输入逐行读取 JSON，使用模拟模型和真实的 SQLite、Pi Durable 工具链。输出每行一条投递记录。消息 ID 在同一数据目录内必须唯一，重复输入相同 ID 可验证去重。普通群聊消息没有配置判断器，默认保持安静。
+
+```sh
+node src/main.ts --events --data-dir .data/replay <<'JSON'
+{"id":"1","channel":"room","thread":"a","text":"项目代号是青山"}
+{"id":"2","channel":"room","thread":"a","reason":"mention","text":"上一条是什么？"}
+{"withdraw":"3"}
+{"id":"3","channel":"room","thread":"a","text":"已撤回"}
+JSON
+```
+
+首次执行只会收到 1 和 2 的回复，使用同一目录再次执行不会重复发送。数据单独保存在 `events-demo` 中。
+
 ## 源码入口
 
 - `src/main.ts` 解析命令行和请求编号。
 - `src/model.ts` 选择模拟模型或 OpenAI。密钥通过环境变量读取。
 - `src/agent.ts` 打开 SQLite 和 Harness，恢复根会话，提交消息，按提交记录读取回复并关闭运行时。
-- `src/gateway.ts` 管理收件、唤醒、恢复和发送状态。
-- `src/terminal.ts` 和 `src/slack.ts` 处理渠道交互，`src/tools.ts` 定义工具。
+- `src/channel.ts` 定义渠道收发接口。`src/runtime.ts` 统一管理启动、积压消息恢复、定时检查和关闭。
+- `src/gateway.ts` 管理收件、聚合、恢复和发送状态。
+- `src/bot.ts` 负责群聊判断、会话切换、运行中追加点名和 Agent 生命周期。
+- `src/terminal.ts`、`src/events.ts` 和 `src/slack.ts` 处理渠道交互，`src/tools.ts` 定义工具。
 - `test/cli.test.ts` 通过独立的 Node 进程验证持久化、请求去重和错误处理。
 
 运行 `npm run check` 检查类型，运行 `npm test` 执行离线测试。

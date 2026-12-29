@@ -62,3 +62,25 @@ test("interactive demo sends only explicit tool output and survives EOF", t => {
   assert.match(chat("第三条\n/exit\n").stdout, /第 3 轮.*第二条/);
   assert.equal(run(dir, "--slack", "--demo").status, 1);
 });
+
+test("local events use independent scopes and deduplicate across real process restarts", t => {
+  const dir = workspace(t);
+  function play(...rows: object[]) {
+    const result = spawnSync(process.execPath, ["src/main.ts", "--events", "--data-dir", dir], {
+      input: rows.map(row => JSON.stringify(row)).join("\n"), encoding: "utf8", timeout: 15000,
+      env: { HOME: dir, PATH: process.env.PATH },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  }
+  const a = { id: "a", channel: "mock", thread: "one", text: "青山" };
+  const b = { ...a, id: "b", thread: "two", text: "白云" };
+  const sent = play(a, b, { withdraw: "c" });
+  assert.deepEqual(sent.map(x => [x.thread, x.kind]), [["one", "send"], ["two", "send"]]);
+  assert.match(sent[1].value, /第 1 轮/);
+  const resumed = play(a, { ...a, id: "c" }, { ...a, id: "d", reason: "mention" });
+  assert.equal(resumed.length, 1);
+  assert.equal(resumed[0].id, "d");
+  assert.match(resumed[0].value, /第 2 轮.*青山/);
+  assert.equal(run(dir, "--events", "--slack").status, 1);
+});

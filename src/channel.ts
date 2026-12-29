@@ -1,0 +1,24 @@
+export interface Event {
+  id: string;
+  channel: string;
+  thread: string;
+  ts: string;
+  text: string;
+  reason: "direct" | "mention" | "ambient" | "patrol";
+}
+
+export type Deliver = (event: Event, kind: "send" | "react", value: string) => Promise<void>;
+
+export interface Inbox {
+  receive(event: Event): void;
+  withdraw(id: string): void;
+  drain(): Promise<void>;
+}
+
+export interface Channel {
+  deliver: Deliver;
+  // Start returns when outbound delivery is available. Listen ends on EOF or shutdown.
+  start?(inbox: Inbox): Promise<void>;
+  listen(inbox: Inbox): Promise<void>;
+  stop?(): Promise<void>;
+}

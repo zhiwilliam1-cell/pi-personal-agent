@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { AssistantEntry, createRegistry, Harness } from "@earendil-works/pi-durable";
+import { ConversationIdle, AssistantEntry, createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { compactionSettings } from "./compaction.ts";
 import { messaging, type Actions } from "./tools.ts";
@@ -59,5 +59,15 @@ export async function ask(input: Options & { message: string; requestId: string 
     return await agent.submit(input.message, input.requestId);
   } finally {
     await agent.close();
+  }
+}
+
+export async function trySteer(agent: Awaited<ReturnType<typeof openAgent>>, text: string, id: string) {
+  try {
+    await agent.submit(text, id, true);
+    return true;
+  } catch (error) {
+    if (error instanceof ConversationIdle) return false;
+    throw error;
   }
 }
