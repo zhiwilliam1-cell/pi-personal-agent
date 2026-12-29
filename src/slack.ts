@@ -1,3 +1,4 @@
+import { handleActivity } from "./slack-activity.ts";
 import type { ProfileSource } from "./profile.ts";
 import { join } from "node:path";
 import { SocketModeClient } from "@slack/socket-mode";
@@ -45,8 +46,13 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
           : web.conversations.history(params),
       });
       socket.on("connected", () => { void recovery?.connected(); });
-      socket.on("slack_event", async ({ body, ack }) => {
+      socket.on("slack_event", async request => {
         try {
+          if (request.type === "interactive" || request.type === "slash_commands") {
+            await handleActivity(request, identity, app);
+            return;
+          }
+          const { body, ack } = request;
           const deleted = withdrawnId(body, identity);
           if (deleted) app.withdraw(deleted);
           const event = fromSlack(body, identity);

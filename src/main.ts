@@ -7,13 +7,14 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--bot 编号] [--init | --check-bot | --status | --stop] [--demo] [--interactive | --slack | --events] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--bot 编号] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
       bot: { type: "string" },
+      activity: { type: "boolean" },
       status: { type: "boolean" },
       stop: { type: "boolean" },
       init: { type: "boolean" },
@@ -33,11 +34,15 @@ async function main() {
   const modes = [values.interactive, values.slack, values.events].filter(Boolean);
   if (values["data-dir"]?.trim() === "") throw Error(usage);
   const directory = values.bot === undefined ? base : botDirectory(base, values.bot);
-  const controls = [values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
+  const controls = [values.activity, values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
   if (controls.length) {
-    if (!values.bot || modes.length || message || values.id !== undefined || controls.length > 1) throw Error(usage);
+    if ((!values.bot && !values.activity) || modes.length || message || values.id !== undefined || controls.length > 1) throw Error(usage);
+    if (values.activity) {
+      const { recentActivity } = await import("./slack-activity.ts");
+      return console.log(JSON.stringify(recentActivity(directory), null, 2));
+    }
     if (values.status || values.stop) return console.log(JSON.stringify(inspectBot(directory, values.stop)));
-    if (values.init) initBot(directory, values.bot);
+    if (values.init && values.bot) initBot(directory, values.bot);
     const profile = watchProfile(directory)();
     return console.log(profile.name, directory, "配置有效");
   }

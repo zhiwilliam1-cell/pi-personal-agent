@@ -29,6 +29,11 @@ export function gateway(options: Options) {
     );
   `);
   function receive(event: Event, due = Date.now()) {
+    if (event.reason === "activity") {
+      db.prepare("INSERT OR IGNORE INTO inbox(id,scope,event,due,state) VALUES(?, '', ?, ?, 'recorded')")
+        .run(event.id, JSON.stringify(event), due);
+      return;
+    }
     const scope = createHash("sha256").update(JSON.stringify([event.channel, event.thread])).digest("hex");
     const inserted = db.prepare("INSERT OR IGNORE INTO inbox(id,scope,event,due) VALUES(?,?,?,?)")
       .run(event.id, scope, JSON.stringify(event), due).changes;
@@ -97,7 +102,7 @@ export function gateway(options: Options) {
     schedule(seconds, task) {
       if (!Number.isInteger(seconds) || seconds < 1 || seconds > 2592000 || !task.trim() || current.reason === "patrol")
         throw Error("Invalid or recursive patrol");
-      receive({ ...current, id: "patrol:" + current.id, ts: "", reason: "patrol", text: "Scheduled check: " + task },
+      receive({ ...current, activity: undefined, id: "patrol:" + current.id, ts: "", reason: "patrol", text: "Scheduled check: " + task },
         Date.now() + seconds * 1000);
     },
   };
