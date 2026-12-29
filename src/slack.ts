@@ -15,16 +15,19 @@ function required(name: string) {
   return value;
 }
 
-export async function slack(directory: string, profile?: ProfileSource, signal?: AbortSignal) {
+export async function slack(directory: string, profile?: ProfileSource, signal?: AbortSignal, ready?: () => void) {
   const owner = required("SLACK_OWNER_ID");
   const appToken = required("SLACK_APP_TOKEN");
   const token = required("SLACK_BOT_TOKEN");
   const responsibilities = process.env.SLACK_RESPONSIBILITIES?.trim();
-  const web = new WebClient(token, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true });
+  const web = new WebClient(token, { timeout: 30000, retryConfig: { retries: 0 }, rejectRateLimitedCalls: true });
   const auth = await web.auth.test();
+  if (signal?.aborted) return;
   if (!auth.team_id || !auth.user_id || !/^[A-Z0-9]+$/.test(owner)) throw Error("请检查 Slack 身份配置");
   const identity = { team: auth.team_id, bot: auth.user_id, owner };
-  const socket = new SocketModeClient({ appToken });
+  const socket = new SocketModeClient({ appToken, clientOptions: { timeout: 30000, retryConfig: { retries: 0 } } });
+  let disconnecting: Promise<void> | undefined;
+  const disconnect = () => disconnecting ??= socket.disconnect();
   const data = join(directory, "slack", identity.team, identity.bot, owner);
   let recovery: ReturnType<typeof slackRecovery> | undefined;
   return runChannel({
@@ -67,7 +70,13 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
         }
       });
       socket.on("error", () => console.error("Slack 连接异常"));
-      await socket.start();
+      const cancel = () => { void disconnect(); };
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        await socket.start();
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
       console.error("Slack 已连接");
     },
     async listen() {
@@ -85,7 +94,7 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
       });
     },
     async stop() {
-      try { await socket.disconnect(); } finally { await recovery?.close(); }
+      try { await disconnect(); } finally { await recovery?.close(); }
     },
-  }, { profile, directory: data, demo: false, responsibilities });
+  }, { profile, ready, directory: data, demo: false, responsibilities });
 }

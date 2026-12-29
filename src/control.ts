@@ -1,3 +1,4 @@
+import type { Report } from "./supervisor.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,14 +27,14 @@ export function inspectBot(directory: string, stop = false) {
   }
   const file = join(directory, "run.json");
   if (!existsSync(file)) return { state: "starting" };
-  const { id, pid, mode, started } = JSON.parse(readFileSync(file, "utf8"));
+  const { id, pid, mode, started, phase } = JSON.parse(readFileSync(file, "utf8"));
   if (typeof id !== "string" || !/^[0-9a-f-]{36}$/.test(id)) throw Error("运行记录损坏");
   const request = join(directory, "stop-" + id);
   if (stop && !existsSync(request)) writeFileSync(request, "", { flag: "wx", mode: 0o600 });
-  return { state: existsSync(request) ? "stopping" : "running", pid, mode, started };
+  return { pid, mode, started, ...(existsSync(request) ? { state: "stopping" } : phase ?? { state: "running" }) };
 }
 
-export async function managed(directory: string, mode: string, run: (signal: AbortSignal) => Promise<void>) {
+export async function managed(directory: string, mode: string, run: (signal: AbortSignal, report: Report) => Promise<void>) {
   const lock = lease(directory);
   if (!lock) throw Error("该助手已经在运行，请使用 --status 查看");
   const id = randomUUID();
@@ -44,12 +45,15 @@ export async function managed(directory: string, mode: string, run: (signal: Abo
   let timer: NodeJS.Timeout | undefined;
   try {
     const info = { id, pid: process.pid, mode, started: new Date().toISOString() };
-    writeFileSync(file + "." + id, JSON.stringify(info), { flag: "wx", mode: 0o600 });
-    renameSync(file + "." + id, file);
+    const report: Report = phase => {
+      writeFileSync(file + "." + id, JSON.stringify({ ...info, phase }), { flag: "wx", mode: 0o600 });
+      renameSync(file + "." + id, file);
+    };
+    report({ state: "starting" });
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     timer = setInterval(() => { if (existsSync(request)) stop(); }, 250);
-    await run(controller.signal);
+    await run(controller.signal, report);
   } finally {
     clearInterval(timer);
     process.off("SIGINT", stop);

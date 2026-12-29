@@ -15,7 +15,7 @@ function parseEvent(line: string): Event | { withdraw: string } {
   return { id, channel, thread, ts: id, text, reason };
 }
 
-export function events(directory: string, profile?: ProfileSource, signal?: AbortSignal) {
+export function events(directory: string, profile?: ProfileSource, signal?: AbortSignal, ready?: () => void) {
   return runChannel({
     async listen(inbox) {
       if (signal?.aborted) return;
@@ -36,5 +36,5 @@ export function events(directory: string, profile?: ProfileSource, signal?: Abor
     async deliver({ id, channel, thread }, kind, value) {
       console.log(JSON.stringify({ id, channel, thread, kind, value }));
     },
-  }, { profile, directory: join(directory, "events-demo"), demo: true });
+  }, { profile, ready, directory: join(directory, "events-demo"), demo: true });
 }

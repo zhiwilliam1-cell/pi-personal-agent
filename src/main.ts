@@ -1,3 +1,4 @@
+import { supervise } from "./supervisor.ts";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -51,12 +52,12 @@ async function main() {
     if (message || values.id !== undefined || values["data-dir"]?.trim() === "" ||
         modes.length > 1 || (values.slack && values.demo)) throw Error(usage);
     const mode = values.events ? "events" : values.slack ? "slack" : "terminal";
-    const run = async (signal?: AbortSignal) => {
-      if (values.events) return (await import("./events.ts")).events(directory, profile, signal);
-      if (values.slack) return (await import("./slack.ts")).slack(directory, profile, signal);
-      return terminal(directory, values.demo, profile, signal);
+    const run = async (signal?: AbortSignal, ready?: () => void) => {
+      if (values.events) return (await import("./events.ts")).events(directory, profile, signal, ready);
+      if (values.slack) return (await import("./slack.ts")).slack(directory, profile, signal, ready);
+      return terminal(directory, values.demo, profile, signal, ready);
     };
-    return profile ? managed(directory, mode, run) : run();
+    return profile ? managed(directory, mode, (signal, report) => supervise(run, signal, report)) : run();
   }
   if (!message || values.id?.trim() === "" || values["data-dir"]?.trim() === "") {
     throw new Error(usage);

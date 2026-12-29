@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { runChannel } from "./runtime.ts";
 
-export function terminal(directory: string, demo: boolean, profile?: ProfileSource, signal?: AbortSignal) {
+export function terminal(directory: string, demo: boolean, profile?: ProfileSource, signal?: AbortSignal, ready?: () => void) {
   return runChannel({
     deliver: async (_, kind, value) => console.log(kind === "send" ? value : `:${value}:`),
     async listen(inbox) {
@@ -23,5 +23,5 @@ export function terminal(directory: string, demo: boolean, profile?: ProfileSour
         lines.close();
       }
     },
-  }, { profile, directory: join(directory, demo ? "terminal-demo" : "terminal"), demo });
+  }, { profile, ready, directory: join(directory, demo ? "terminal-demo" : "terminal"), demo });
 }
