@@ -7,6 +7,7 @@ import { fromSlack, type Identity } from "./slack-message.ts";
 type Page = { response_metadata?: { next_cursor?: string }; has_more?: boolean };
 type HistoryMessage = {
   ts?: string; user?: string; bot_id?: string; subtype?: string; thread_ts?: string;
+  files?: import("./slack-files.ts").SlackFile[];
   text?: string; reply_count?: number;
 };
 type Source = {

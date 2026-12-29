@@ -10,7 +10,7 @@ export async function runChannel(channel: Channel, options: {
 }) {
   if (!options.demo) resolveModel(options.profile?.().model ?? defaultModel(), false, true);
   const judge = options.profile ? undefined : createJudge(options.demo, options.responsibilities);
-  const app = gateway({ ...options, localOnly: !!options.profile && !options.slack && !options.events, judge, deliver: (...args) => channel.deliver(...args) });
+  const app = gateway({ ...options, fetchFile: channel.fetchFile, localOnly: !!options.profile && !options.slack && !options.events, judge, deliver: (...args) => channel.deliver(...args) });
   let timer: NodeJS.Timeout | undefined;
   try {
     await channel.start?.(app);

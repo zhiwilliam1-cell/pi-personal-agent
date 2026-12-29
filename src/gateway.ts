@@ -1,3 +1,4 @@
+import { attachments, type FetchFile } from "./attachments.ts";
 import { taskPool, childRunner, type RunStep } from "./tasks.ts";
 import { bindSlack } from "./conversation.ts";
 import type { Identity } from "./slack-message.ts";
@@ -13,6 +14,7 @@ import type { Actions } from "./tools.ts";
 export type { Deliver, Event } from "./channel.ts";
 type Options = BotOptions & {
   deliver: Deliver;
+  fetchFile?: FetchFile;
   slack?: Identity;
   events?: boolean;
   localOnly?: boolean;
@@ -55,6 +57,7 @@ export function gateway(options: Options) {
     db.close();
     throw error;
   }
+  const media = attachments(db, options.fetchFile);
   function receive(event: Event, due = Date.now()) {
     if (event.reason === "activity") {
       db.prepare("INSERT OR IGNORE INTO inbox(id,scope,event,due,state) VALUES(?, '', ?, ?, 'recorded')")
@@ -62,7 +65,8 @@ export function gateway(options: Options) {
       return;
     }
     const { scope, inserted } = enqueue(db, event, due);
-    if (inserted && !closing && current && scope === activeScope &&
+    if (inserted) media.prefetch(event);
+    if (inserted && !event.files?.length && !closing && current && scope === activeScope &&
         !db.prepare("SELECT 1 FROM outbox WHERE id=? AND kind='send'").get(current.id)) {
       bot.offer(event, options.profile ? scope + "-public" : scope, value => state.run(value, event.id));
     }
@@ -72,6 +76,7 @@ export function gateway(options: Options) {
   function withdraw(id: string) {
     db.exec("BEGIN IMMEDIATE");
     try {
+      media.remove(id);
       const row = db.prepare("SELECT state,batch FROM inbox WHERE id=?").get(id);
       const leader = row?.state === "grouped" ? row.batch : id;
       if (leader) {
@@ -116,6 +121,10 @@ export function gateway(options: Options) {
     ? taskPool(db, options.demo, options.runChild ?? childRunner(options.directory, options.demo, options.profile))
     : undefined;
   const actions: Actions = {
+    attachment: options.fetchFile ? id => {
+      if (current.reason !== "direct") throw Error("仅限当前私聊");
+      return media.get(activeScope, id);
+    } : undefined,
     skillCommand: () => current.reason === "direct" ? /^\/skill:([^\s/]+)(?:\s|$)/.exec(current.text)?.[1] : undefined,
     pendingTasks: () => current.reason === "direct" ? pool?.pending() : undefined,
     task: pool ? (call, input) => pool.request(current, call, input) : undefined,
@@ -140,7 +149,7 @@ export function gateway(options: Options) {
     schedule(seconds, task) {
       if (!Number.isInteger(seconds) || seconds < 1 || seconds > 2592000 || !task.trim() || (current.reason === "patrol" || current.reason === "task"))
         throw Error("Invalid or recursive patrol");
-      receive({ ...current, activity: undefined, id: "patrol:" + current.id, ts: "", reason: "patrol", text: "Scheduled check: " + task },
+      receive({ ...current, files: undefined, activity: undefined, id: "patrol:" + current.id, ts: "", reason: "patrol", text: "Scheduled check: " + task },
         Date.now() + seconds * 1000);
     },
   };
@@ -148,8 +157,10 @@ export function gateway(options: Options) {
   const bot = createBot(options, actions);
 
   async function processEvent(event: Event, scope: string, status: string) {
+    const files = status !== "ready" && (event.files?.length || event.reason === "ambient") ? await media.load(event) : [];
     if (status === "judging") {
-      const wake = await bot.shouldWake(event);
+      if (!db.prepare("SELECT 1 FROM inbox WHERE id=? AND state='judging'").get(event.id)) return;
+      const wake = await bot.shouldWake(event, files);
       if (!wake) {
         db.prepare("UPDATE inbox SET state='silent',batch=NULL WHERE id=? AND state='judging'").run(event.id);
         return;
@@ -168,7 +179,7 @@ export function gateway(options: Options) {
         // A late explicit check counts at execution time, not its original due time.
         db.prepare("INSERT OR REPLACE INTO patrol_clock VALUES(1,?)").run(Date.now());
       }
-      const answer = await bot.run(event);
+      const answer = await bot.run(event, files);
       if (answer && actions.localAnswer?.()) actions.queue("send", answer);
       state.run("ready", event.id);
     }
@@ -200,11 +211,12 @@ export function gateway(options: Options) {
     const anchor = Math.max(Number(last.due), Number(check?.started ?? 0));
     if (now - anchor < minutes * 60000) return;
     const target: Event = JSON.parse(String(last.event));
-    receive({ ...target, id: "patrol:idle:" + anchor, ts: "", reason: "patrol",
+    receive({ ...target, files: undefined, id: "patrol:idle:" + anchor, ts: "", reason: "patrol",
       text: "Review outstanding responsibilities. Send a message only for useful new findings." }, now);
   }
 
   async function work() {
+    media.cleanup();
     pool?.pump();
     const next = db.prepare(`SELECT event,scope,state,batch FROM inbox AS i
       WHERE state IN ('pending','judging','running','ready') AND due<=$now
@@ -260,6 +272,7 @@ export function gateway(options: Options) {
       return closing ??= (async () => {
         try {
           await worker;
+          await media.close();
         } finally {
           try { await bot.close(); } finally {
             try { await pool?.close(); } finally { db.close(); }

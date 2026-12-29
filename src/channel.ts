@@ -1,4 +1,7 @@
+import type { Attachment, FetchFile } from "./attachments.ts";
+
 export interface Event {
+  files?: Attachment[];
   id: string;
   channel: string;
   thread: string;
@@ -17,6 +20,7 @@ export interface Inbox {
 }
 
 export interface Channel {
+  fetchFile?: FetchFile;
   deliver: Deliver;
   // Start returns when outbound delivery is available. Listen ends on EOF or shutdown.
   start?(inbox: Inbox): Promise<void>;
