@@ -240,3 +240,19 @@ test("after send, keep mentions queued through graceful shutdown and resume once
   await resumed.close();
   assert.deepEqual(options.replies, ["D1//send/a", "D1//send/b"]);
 });
+
+test("failed channel startup cleans up and leaves the inbox for the next instance", async t => {
+  const { runChannel } = await import("../src/runtime.ts");
+  const options = setup(t);
+  let stopped = 0;
+  await assert.rejects(runChannel({
+    async start(inbox) { inbox.receive(dm); throw Error("startup interrupted"); },
+    async listen() { assert.fail("not started"); },
+    deliver: options.deliver,
+    async stop() { stopped++; },
+  }, options), /startup interrupted/);
+  assert.equal(stopped, 1);
+  assert.deepEqual(options.replies, []);
+  await runChannel({ deliver: options.deliver, async listen() {} }, options);
+  assert.equal(options.replies.length, 1);
+});

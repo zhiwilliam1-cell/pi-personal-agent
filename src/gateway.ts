@@ -2,27 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { ConversationIdle } from "@earendil-works/pi-durable";
+import { createBot, type BotOptions } from "./bot.ts";
 import { compactionSettings } from "./compaction.ts";
-import { openAgent } from "./agent.ts";
+import type { Deliver, Event } from "./channel.ts";
 import type { Actions } from "./tools.ts";
 
-export interface Event {
-  id: string;
-  channel: string;
-  thread: string;
-  ts: string;
-  text: string;
-  reason: "direct" | "mention" | "ambient" | "patrol";
-}
-export type Deliver = (event: Event, kind: "send" | "react", value: string) => Promise<void>;
-type Options = {
-  directory: string;
-  demo: boolean;
-  deliver: Deliver;
-  judge?: (text: string) => Promise<boolean>;
-  open?: typeof openAgent;
-};
+export type { Deliver, Event } from "./channel.ts";
+type Options = BotOptions & { deliver: Deliver };
 
 // One ordered worker per data directory. Persist before acknowledging a channel event.
 export function gateway(options: Options) {
@@ -43,10 +29,9 @@ export function gateway(options: Options) {
     const scope = createHash("sha256").update(JSON.stringify([event.channel, event.thread])).digest("hex");
     const inserted = db.prepare("INSERT OR IGNORE INTO inbox(id,scope,event,due) VALUES(?,?,?,?)")
       .run(event.id, scope, JSON.stringify(event), due).changes;
-    if (inserted && event.reason === "mention" && scope === activeScope && accepting &&
-        !closing && !steering && !db.prepare("SELECT 1 FROM outbox WHERE id=? AND kind='send'").get(current.id)) {
-      state.run("running", event.id);
-      steering = steer(event);
+    if (inserted && !closing && current && scope === activeScope &&
+        !db.prepare("SELECT 1 FROM outbox WHERE id=? AND kind='send'").get(current.id)) {
+      bot.offer(event, scope, value => state.run(value, event.id));
     }
   }
   // Keep a tombstone even when Slack delivers deletion before the original.
@@ -92,26 +77,7 @@ export function gateway(options: Options) {
   const delivery = db.prepare("UPDATE outbox SET state=? WHERE id=? AND kind=?");
   let current: Event;
   let activeScope = "";
-  let agent: Awaited<ReturnType<typeof openAgent>> | undefined;
-  let accepting = false;
-  let steering: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
-
-  // A steer joins the current run and shares its reply. Keep its own durable
-  // request ID in case the process stops between admission and settlement.
-  async function steer(event: Event) {
-    try {
-      await agent!.submit("[同一线程中有人再次 @ 你] " + event.text, event.id, true);
-      state.run("done", event.id);
-    } catch (error) {
-      if (error instanceof ConversationIdle) {
-        state.run("pending", event.id);
-      } else {
-        state.run("failed", event.id);
-        console.error("补充消息处理失败", event.id);
-      }
-    }
-  }
 
   const actions: Actions = {
     queue(kind, value) {
@@ -132,34 +98,23 @@ export function gateway(options: Options) {
     },
   };
 
+  const bot = createBot(options, actions);
+
   async function processEvent(event: Event, scope: string, status: string) {
     if (status === "judging") {
-      const wake = await options.judge?.(event.text);
+      const wake = await bot.shouldWake(event);
       if (!wake) {
         db.prepare("UPDATE inbox SET state='silent',batch=NULL WHERE id=? AND state='judging'").run(event.id);
         return;
       }
     }
     if (status !== "ready") {
-      if (scope !== activeScope) {
-        await agent?.close();
-        agent = undefined;
-        activeScope = scope;
-      }
       current = event;
-      agent ??= await (options.open ?? openAgent)({
-        directory: join(options.directory, scope), demo: options.demo,
-      }, actions);
+      activeScope = scope;
+      await bot.prepare(scope);
       // Withdrawal may have invalidated the decision while the judge or agent was opening.
       if (!db.prepare("UPDATE inbox SET state='running' WHERE id=? AND state=?").run(event.id, status).changes) return;
-      accepting = event.reason !== "patrol";
-      try {
-        await agent.submit(event.text, event.id);
-      } finally {
-        accepting = false;
-        await steering;
-        steering = undefined;
-      }
+      await bot.run(event);
       state.run("ready", event.id);
     }
     for (const row of db.prepare("SELECT kind,value FROM outbox WHERE id=? AND state='queued'").all(event.id)) {
@@ -214,7 +169,7 @@ export function gateway(options: Options) {
         try {
           await worker;
         } finally {
-          try { await agent?.close(); } finally { db.close(); }
+          try { await bot.close(); } finally { db.close(); }
         }
       })();
     },
