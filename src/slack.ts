@@ -2,40 +2,11 @@ import type { ProfileSource } from "./profile.ts";
 import { join } from "node:path";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
-import type { Event } from "./channel.ts";
 import { runChannel } from "./runtime.ts";
+import { fromSlack, withdrawnId } from "./slack-message.ts";
+import { slackRecovery } from "./slack-recovery.ts";
 
-type Identity = { team: string; owner: string; bot: string };
-type Envelope = {
-  team_id?: string;
-  event?: {
-    deleted_ts?: string; previous_message?: { user?: string };
-    type?: string; bot_id?: string; subtype?: string; user?: string; text?: string;
-    channel?: string; channel_type?: string; ts?: string; thread_ts?: string;
-  };
-};
-
-export function withdrawnId(body: Envelope, identity: Identity) {
-  const e = body.event;
-  if (body.team_id !== identity.team || e?.type !== "message" || e.subtype !== "message_deleted" ||
-      e.previous_message?.user !== identity.owner || !e.channel || !e.deleted_ts) return;
-  return e.channel + ":" + e.deleted_ts;
-}
-
-export function fromSlack(body: Envelope, identity: Identity): Event | undefined {
-  const e = body.event;
-  if (body.team_id !== identity.team || !e || e.user !== identity.owner ||
-      e.user === identity.bot || e.bot_id || e.subtype || !e.channel || !e.ts || !e.text?.trim() ||
-      (e.type !== "message" && e.type !== "app_mention")) return;
-  const dm = e.channel_type === "im" || e.channel.startsWith("D");
-  const mention = e.type === "app_mention" || e.text.includes(`<@${identity.bot}>`);
-  return {
-    // Slack may deliver both message and app_mention for one post.
-    id: e.channel + ":" + e.ts, channel: e.channel, ts: e.ts,
-    thread: e.thread_ts ?? (dm ? "" : e.ts), text: e.text,
-    reason: dm ? "direct" : mention ? "mention" : "ambient",
-  };
-}
+export { fromSlack, withdrawnId };
 
 function required(name: string) {
   const value = process.env[name]?.trim();
@@ -53,6 +24,8 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
   if (!auth.team_id || !auth.user_id || !/^[A-Z0-9]+$/.test(owner)) throw Error("请检查 Slack 身份配置");
   const identity = { team: auth.team_id, bot: auth.user_id, owner };
   const socket = new SocketModeClient({ appToken });
+  const data = join(directory, "slack", identity.team, identity.bot, owner);
+  let recovery: ReturnType<typeof slackRecovery> | undefined;
   return runChannel({
     deliver: async (event, kind, value) => {
       if (kind === "react") {
@@ -65,12 +38,22 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
       }
     },
     async start(app) {
+      recovery = slackRecovery(data, identity, app, {
+        channels: (types, cursor) => web.users.conversations({ types, exclude_archived: true, limit: 200, cursor }),
+        messages: ({ thread, ...params }) => thread
+          ? web.conversations.replies({ ...params, ts: thread })
+          : web.conversations.history(params),
+      });
+      socket.on("connected", () => { void recovery?.connected(); });
       socket.on("slack_event", async ({ body, ack }) => {
         try {
           const deleted = withdrawnId(body, identity);
           if (deleted) app.withdraw(deleted);
           const event = fromSlack(body, identity);
-          if (event) app.receive(event);
+          if (event) {
+            recovery?.remember(event);
+            app.receive(event);
+          }
           await ack();
           if (event) await app.drain();
         } catch {
@@ -95,6 +78,8 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
         process.once("SIGINT", stop);
       });
     },
-    stop: () => socket.disconnect(),
-  }, { profile, directory: join(directory, "slack", identity.team, identity.bot, owner), demo: false, responsibilities });
+    async stop() {
+      try { await socket.disconnect(); } finally { await recovery?.close(); }
+    },
+  }, { profile, directory: data, demo: false, responsibilities });
 }
