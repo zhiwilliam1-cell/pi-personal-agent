@@ -1,4 +1,5 @@
 import type { ProfileSource } from "./profile.ts";
+import { mailbox } from "./conversation.ts";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Event } from "./channel.ts";
@@ -25,6 +26,13 @@ export function events(directory: string, profile?: ProfileSource, signal?: Abor
           if (signal?.aborted) break;
           if (!line.trim()) continue;
           const event = parseEvent(line);
+          if (profile) {
+            if ("withdraw" in event) event.withdraw = "event:" + event.withdraw;
+            else {
+              if (event.channel === "local") throw Error("local 为终端保留的渠道名");
+              event.id = "event:" + event.id;
+            }
+          }
           if ("withdraw" in event) inbox.withdraw(event.withdraw);
           else inbox.receive(event);
           await inbox.drain();
@@ -34,7 +42,7 @@ export function events(directory: string, profile?: ProfileSource, signal?: Abor
       }
     },
     async deliver({ id, channel, thread }, kind, value) {
-      console.log(JSON.stringify({ id, channel, thread, kind, value }));
+      console.log(JSON.stringify({ id: profile && id.startsWith("event:") ? id.slice(6) : id, channel, thread, kind, value }));
     },
-  }, { profile, ready, directory: join(directory, "events-demo"), demo: true });
+  }, { profile, ready, events: true, directory: profile ? mailbox(directory, true) : join(directory, "events-demo"), demo: true });
 }

@@ -1,3 +1,4 @@
+import type { Identity } from "./slack-message.ts";
 import type { ProfileSource } from "./profile.ts";
 import type { Channel } from "./channel.ts";
 import { gateway } from "./gateway.ts";
@@ -5,11 +6,11 @@ import { defaultModel, resolveModel } from "./catalog.ts";
 import { createJudge } from "./bot.ts";
 
 export async function runChannel(channel: Channel, options: {
-  directory: string; pollMs?: number; demo: boolean; profile?: ProfileSource; ready?: () => void; responsibilities?: string;
+  slack?: Identity; events?: boolean; directory: string; pollMs?: number; demo: boolean; profile?: ProfileSource; ready?: () => void; responsibilities?: string;
 }) {
   if (!options.demo) resolveModel(options.profile?.().model ?? defaultModel(), false, true);
   const judge = options.profile ? undefined : createJudge(options.demo, options.responsibilities);
-  const app = gateway({ ...options, judge, deliver: (...args) => channel.deliver(...args) });
+  const app = gateway({ ...options, localOnly: !!options.profile && !options.slack && !options.events, judge, deliver: (...args) => channel.deliver(...args) });
   let timer: NodeJS.Timeout | undefined;
   try {
     await channel.start?.(app);

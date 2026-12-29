@@ -1,6 +1,8 @@
-import { enqueue } from "./mailbox.ts";
+import { bindSlack } from "./conversation.ts";
+import type { Identity } from "./slack-message.ts";
+import { enqueue, threadScope } from "./mailbox.ts";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createBot, type BotOptions } from "./bot.ts";
 import { compactionSettings } from "./compaction.ts";
@@ -8,7 +10,14 @@ import type { Deliver, Event } from "./channel.ts";
 import type { Actions } from "./tools.ts";
 
 export type { Deliver, Event } from "./channel.ts";
-type Options = BotOptions & { deliver: Deliver };
+type Options = BotOptions & {
+  deliver: Deliver;
+  slack?: Identity;
+  events?: boolean;
+  localOnly?: boolean;
+  singleId?: string;
+};
+const mainScope = threadScope("local", "");
 
 // One ordered worker per data directory. Persist before acknowledging a channel event.
 export function gateway(options: Options) {
@@ -30,6 +39,20 @@ export function gateway(options: Options) {
       id TEXT, kind TEXT, value TEXT, state TEXT DEFAULT 'queued', PRIMARY KEY(id,kind)
     );
   `);
+  const localOnly = !!options.localOnly;
+  const slack = options.slack;
+  const groupBase = options.profile && slack
+    ? join(dirname(options.directory), "slack", slack.team, slack.bot, slack.owner)
+    : options.directory;
+  try {
+    if (options.slack && options.profile) bindSlack(db, dirname(options.directory), options.slack);
+    if (localOnly && db.prepare(`SELECT 1 FROM inbox WHERE state='running'
+      AND json_extract(event,'$.channel')!='local' AND json_extract(event,'$.reason')='direct'`).get())
+      throw Error("请先恢复原消息渠道以完成中断的私聊");
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   function receive(event: Event, due = Date.now()) {
     if (event.reason === "activity") {
       db.prepare("INSERT OR IGNORE INTO inbox(id,scope,event,due,state) VALUES(?, '', ?, ?, 'recorded')")
@@ -88,10 +111,15 @@ export function gateway(options: Options) {
   let closing: Promise<void> | undefined;
 
   const actions: Actions = {
+    localAnswer: () => !!options.profile && current.channel === "local" && current.id.startsWith("ask:"),
+    route: () => JSON.stringify({
+      via: current.channel === "local" ? "terminal" : options.slack ? "slack" : "events",
+      channel: current.channel, thread: current.thread, reason: current.reason,
+    }),
     memorySource: () => current.reason === "direct" ? current.id : undefined,
     allowFiles: () => current.reason === "direct",
     queue(kind, value) {
-      if (!value.trim() || value.length > 4000) throw Error("Invalid message length");
+      if (!value.trim() || (current.channel !== "local" && value.length > 4000)) throw Error("Invalid message length");
       if (kind === "react" && (!current.ts || !/^[a-z0-9_+-]{1,64}$/.test(value))) throw Error("Invalid reaction");
       // At most one of each action per wake, even if a tool is interrupted.
       db.prepare("INSERT OR IGNORE INTO outbox(id,kind,value) VALUES(?,?,?)").run(current.id, kind, value);
@@ -122,16 +150,18 @@ export function gateway(options: Options) {
     if (status !== "ready") {
       current = event;
       activeScope = scope;
-      // SDK transcripts retain earlier system sections. Never replay a private
-      // transcript for a different audience, even with identical channel IDs.
-      await bot.prepare(options.profile && event.reason !== "direct" ? scope + "-public" : scope);
-      // Withdrawal may have invalidated the decision while the judge or agent was opening.
+      // Persist the destination before the SDK can resume an interrupted tool call.
+      // A private transcript must never be replayed to a group or scheduled check.
       if (!db.prepare("UPDATE inbox SET state='running' WHERE id=? AND state=?").run(event.id, status).changes) return;
+      if (!options.profile) await bot.prepare(scope);
+      else if (event.reason === "direct") await bot.prepare(mainScope);
+      else await bot.prepare(scope + "-public", event.channel === "local" ? options.directory : groupBase);
       if (event.reason === "patrol") {
         // A late explicit check counts at execution time, not its original due time.
         db.prepare("INSERT OR REPLACE INTO patrol_clock VALUES(1,?)").run(Date.now());
       }
-      await bot.run(event);
+      const answer = await bot.run(event);
+      if (answer && actions.localAnswer?.()) actions.queue("send", answer);
       state.run("ready", event.id);
     }
     for (const row of db.prepare("SELECT kind,value FROM outbox WHERE id=? AND state='queued'").all(event.id)) {
@@ -139,7 +169,9 @@ export function gateway(options: Options) {
       // A crash or lost receipt after this point must not replay the external effect.
       delivery.run("unknown", event.id, kind);
       try {
-        await options.deliver(event, kind, String(row.value));
+        // A local client reads its own outbox. Never pass its content to Slack.
+        if (!(options.profile && (options.slack || options.events) && event.channel === "local"))
+          await options.deliver(event, kind, String(row.value));
         delivery.run("sent", event.id, kind);
       } catch {
         console.error("发送结果未知，已停止自动重发", event.id, kind);
@@ -154,7 +186,7 @@ export function gateway(options: Options) {
     if (!minutes) return;
     if (db.prepare("SELECT 1 FROM inbox WHERE state IN ('pending','judging','running','ready') LIMIT 1").get()) return;
     const last = db.prepare(`SELECT event,due FROM inbox WHERE state='done'
-      AND json_extract(event,'$.reason')='direct' ORDER BY due DESC,rowid DESC LIMIT 1`).get();
+      AND json_extract(event,'$.reason')='direct' AND (? OR json_extract(event,'$.channel')='local') ORDER BY due DESC,rowid DESC LIMIT 1`).get(Number(!localOnly));
     if (!last) return;
     const check = db.prepare("SELECT started FROM patrol_clock").get();
     const anchor = Math.max(Number(last.due), Number(check?.started ?? 0));
@@ -167,6 +199,8 @@ export function gateway(options: Options) {
   async function work() {
     const next = db.prepare(`SELECT event,scope,state,batch FROM inbox AS i
       WHERE state IN ('pending','judging','running','ready') AND due<=$now
+      AND ($single IS NULL OR id=$single OR state='running')
+      AND ($allChannels OR json_extract(event,'$.channel')='local')
       AND (state!='pending' OR json_extract(event,'$.reason')!='ambient' OR due<=$now-$maximum
         OR NOT EXISTS (SELECT 1 FROM inbox AS j WHERE j.scope=i.scope AND j.state='pending'
           AND json_extract(j.event,'$.reason')='ambient' AND j.due>$now-$quiet))
@@ -174,8 +208,11 @@ export function gateway(options: Options) {
     while (!closing) {
       const profile = bot.refresh();
       const now = Date.now();
-      patrol(profile?.fallbackWakeMinutes ?? 0, now);
-      const row = next.get({ $now: now, $maximum: profile?.debounceMaxMs ?? 20000, $quiet: profile?.debounceMs ?? 3000 });
+      if (!options.singleId) patrol(profile?.fallbackWakeMinutes ?? 0, now);
+      const row = next.get({
+        $single: options.singleId ?? null, $allChannels: Number(!localOnly), $now: now,
+        $maximum: profile?.debounceMaxMs ?? 20000, $quiet: profile?.debounceMs ?? 3000,
+      });
       if (!row) break;
       const event: Event = JSON.parse(String(row.event));
       if (row.batch) event.text = String(row.batch);
@@ -202,6 +239,14 @@ export function gateway(options: Options) {
   }
   return {
     receive, withdraw, drain,
+    localReply(id: string, text: string) {
+      const row = db.prepare(`SELECT i.state, json_extract(i.event,'$.text') AS text, o.value FROM inbox i
+        LEFT JOIN outbox o ON i.id=o.id AND o.kind='send'
+        WHERE i.id=? AND json_extract(i.event,'$.channel')='local'`).get(id);
+      if (row?.text !== text) throw Error("该请求编号已有不同内容");
+      if (row.state !== "done") throw Error("助手未完成本轮，请检查模型和网络");
+      return row.value ?? "助手已完成本轮，未发送文字。";
+    },
     close() {
       return closing ??= (async () => {
         try {

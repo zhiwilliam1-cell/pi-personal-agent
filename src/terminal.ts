@@ -1,6 +1,6 @@
 import type { ProfileSource } from "./profile.ts";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { mailbox } from "./conversation.ts";
 import { createInterface } from "node:readline";
 import { runChannel } from "./runtime.ts";
 
@@ -23,5 +23,5 @@ export function terminal(directory: string, demo: boolean, profile?: ProfileSour
         lines.close();
       }
     },
-  }, { profile, ready, directory: join(directory, demo ? "terminal-demo" : "terminal"), demo });
+  }, { profile, ready, directory: mailbox(directory, demo), demo });
 }
