@@ -4,7 +4,8 @@ export interface Event {
   thread: string;
   ts: string;
   text: string;
-  reason: "direct" | "mention" | "ambient" | "patrol";
+  reason: "direct" | "mention" | "ambient" | "patrol" | "activity" | "command";
+  activity?: { source: string; label: string; actionId: string; message: string; kind: "command" | "interaction" };
 }
 
 export type Deliver = (event: Event, kind: "send" | "react", value: string) => Promise<void>;
