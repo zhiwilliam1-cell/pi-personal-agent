@@ -116,6 +116,7 @@ export function gateway(options: Options) {
     ? taskPool(db, options.demo, options.runChild ?? childRunner(options.directory, options.demo, options.profile))
     : undefined;
   const actions: Actions = {
+    skillCommand: () => current.reason === "direct" ? /^\/skill:([^\s/]+)(?:\s|$)/.exec(current.text)?.[1] : undefined,
     pendingTasks: () => current.reason === "direct" ? pool?.pending() : undefined,
     task: pool ? (call, input) => pool.request(current, call, input) : undefined,
     localAnswer: () => !!options.profile && current.channel === "local" && current.id.startsWith("ask:"),

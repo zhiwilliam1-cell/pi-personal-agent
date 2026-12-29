@@ -44,6 +44,7 @@ export function childRunner(directory: string, demo: boolean, profile: ProfileSo
       directory: join(directory, "children", step.id), demo,
       worker: {
         model: step.model ?? settings.model, thinking: step.thinking ?? settings.thinking,
+        skillsAllowed: () => profile().skills !== false,
         progress, workspace: settings.workspace, canRead: () => profile().workspaceAccess !== "off", signal,
       },
     });

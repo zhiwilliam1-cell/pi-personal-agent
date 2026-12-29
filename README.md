@@ -151,7 +151,7 @@ npm run demo -- --bot work --interactive
 npm start -- --bot work --slack
 ```
 
-默认配置位于 `~/.personal-agent/bots/work/`，可通过 `--data-dir` 指定另一根目录。每个编号有独立的数据库、工作目录 `workspace/`、身份说明 `persona.md` 和职责说明 `responsibilities.md`。身份和职责随系统提示发给模型，职责还用于判断群消息。职责为空时沿用渠道配置。令牌仍由环境变量提供。不同编号不会隔离外部平台账号，请避免多个进程共用同一个 Slack 应用连接。
+默认配置位于 `~/.personal-agent/bots/work/`，可通过 `--data-dir` 指定另一根目录。每个编号有独立的数据库、工作目录 `workspace/`、身份说明 `AGENTS.md` 和职责说明 `responsibilities.md`。身份和职责随系统提示发给模型，职责还用于判断群消息。职责为空时沿用渠道配置。令牌仍由环境变量提供。不同编号不会隔离外部平台账号，请避免多个进程共用同一个 Slack 应用连接。
 
 修改 `bot.json` 后，常驻模式在下一次检查队列时应用有效配置，正在运行的任务保持原配置。配置错误时进程保留上次有效的身份和模型设置、关闭文件权限并报告原因，修正后自动恢复。新进程启动时需要有效的配置文件。
 
@@ -291,3 +291,34 @@ node src/main.ts --bot work --demo --tasks --id 任务编号
 ```
 
 列表优先显示未完成任务，最多 20 条。指定编号可查看完整结果。正式数据省略 `--demo`。任务和结果保存在本地未加密的 SQLite 数据库中。
+
+## 工作指令与技能
+
+新助手的身份文件为 `AGENTS.md`。在助手目录中依次查找 `AGENTS.override.md`、`AGENTS.md`、`CLAUDE.md`、旧版 `persona.md`，只使用第一个存在的文件。升级保留原文件。身份与职责也用于群聊，请把私人资料放在单独的记忆中。
+
+主助手的私人直接对话和后台子助手可以加载额外工作指令。依次读取 Pi 用户配置目录、数据根目录、`bots/` 和获准读取的 `workspace/`。每层按上述优先级选择一个文件，旧版文件仅在助手自身目录内生效。每层最多注入前 8000 个字符。请在本机维护指令文件，工作目录的写入工具会拒绝修改这些指令。
+
+### 创建和检查技能
+
+以 `work` 为例，在 `~/.personal-agent/bots/work/skills/brief/SKILL.md` 保存以下内容。
+
+```markdown
+---
+name: brief
+description: 从会议笔记提取已确定的决定和行动项
+---
+
+先列决定，再列每个行动项的负责人和期限。缺失的字段标为待确认。
+```
+
+```sh
+node src/main.ts --bot work --skills
+node src/main.ts --bot work --skills --id brief
+node src/main.ts --bot work --demo "/skill:brief 测试"
+```
+
+第一条命令列出技能、来源文件、手动调用标记和冲突提示。第二条读取正文。第三条用离线模型验证技能能否载入。真实模型会收到技能摘要，按需调用 `load_skill` 读取正文和技能目录中 `references/` 或 `assets/` 下的 UTF-8 文本资料。每个文件最大 64 KiB，支持 Markdown、TXT、JSON 和 CSV。不会运行技能中的脚本。
+
+- 同名技能优先采用最先发现的版本。依次扫描获准读取的工作目录、助手目录、`bots/`、数据根目录下的 `.agents/skills` 和 `.pi/skills`。助手目录也支持直接放在 `skills/`。然后扫描 Pi 用户目录中的 `skills/`、`~/.agents/skills/` 和 Pi 用户配置中的技能路径与已安装包。缺失包不会自动安装。请使用普通文件与目录，避免符号链接和硬链接。
+- 在文件头添加 `disable-model-invocation: true` 可从自动技能列表隐藏。主人仍可用 `/skill:brief` 显式调用。群聊、定时巡视和后台结果通知无法调用私人技能。在线模型会收到已加载的内容，请只使用可信来源。
+- 编辑后下一次请求重新扫描。扫描最多收集 512 个本地技能文件，自动摘要按约 16000 字符预算筛选。设置 `bot.json` 中的 `"skills": false` 可关闭技能和额外工作指令。已写入对话历史的内容仍会保留。

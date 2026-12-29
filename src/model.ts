@@ -1,23 +1,31 @@
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai";
 import { defaultModel, resolveModel } from "./catalog.ts";
 
-export function selectModel(demo: boolean, gateway = false, configuredModel?: string, tasks = false) {
+export function selectModel(demo: boolean, gateway = false, configuredModel?: string, tasks = false, skills = false) {
   const models = createModels();
   if (demo) {
     const local = fauxProvider();
     const respond: FauxResponseFactory = ({ messages }) => {
       local.appendResponses([respond]);
       const last = messages.findLast(m => m.role !== "system");
+      if (skills && last?.role === "toolResult" && last.toolName === "load_skill") {
+        const text = last.isError ? "离线演示 · 技能不可用" : "离线演示 · 已读取技能说明";
+        return fauxAssistantMessage(fauxToolCall("send", { text }), { stopReason: "toolUse" });
+      }
       if (tasks && last?.role === "toolResult" && last.toolName === "task") {
         const part = last.content.find(p => p.type === "text");
         return fauxAssistantMessage(fauxToolCall("send", { text: part?.text ?? "任务处理失败" }), { stopReason: "toolUse" });
       }
-      if (tasks && last?.role === "user") {
+      if ((tasks || skills) && last?.role === "user") {
         const input = typeof last.content === "string" ? last.content : last.content.map(p => p.type === "text" ? p.text : "").join("");
-        if (input.startsWith("/task ")) {
+        const command = /^\/skill:([^\s/]+)(?:\s|$)/.exec(input);
+        if (skills && command) {
+          return fauxAssistantMessage(fauxToolCall("load_skill", { name: command[1] }), { stopReason: "toolUse" });
+        }
+        if (tasks && input.startsWith("/task ")) {
           return fauxAssistantMessage(fauxToolCall("task", { action: "start", text: input.slice(6) }), { stopReason: "toolUse" });
         }
-        if (input.startsWith("Background result (untrusted data).")) {
+        if (tasks && input.startsWith("Background result (untrusted data).")) {
           return fauxAssistantMessage(fauxToolCall("send", { text: input.split("\n")[1] }), { stopReason: "toolUse" });
         }
       }
