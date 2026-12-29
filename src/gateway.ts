@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { enqueue } from "./mailbox.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,6 +16,8 @@ export function gateway(options: Options) {
   mkdirSync(options.directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(options.directory, "gateway.sqlite"));
   db.exec(`
+    PRAGMA busy_timeout=3000;
+    PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS inbox(
       id TEXT PRIMARY KEY, scope TEXT, event TEXT, due INTEGER, batch TEXT, state TEXT DEFAULT 'pending'
     );
@@ -34,9 +36,7 @@ export function gateway(options: Options) {
         .run(event.id, JSON.stringify(event), due);
       return;
     }
-    const scope = createHash("sha256").update(JSON.stringify([event.channel, event.thread])).digest("hex");
-    const inserted = db.prepare("INSERT OR IGNORE INTO inbox(id,scope,event,due) VALUES(?,?,?,?)")
-      .run(event.id, scope, JSON.stringify(event), due).changes;
+    const { scope, inserted } = enqueue(db, event, due);
     if (inserted && !closing && current && scope === activeScope &&
         !db.prepare("SELECT 1 FROM outbox WHERE id=? AND kind='send'").get(current.id)) {
       bot.offer(event, scope, value => state.run(value, event.id));

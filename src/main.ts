@@ -9,7 +9,7 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -26,6 +26,9 @@ async function main() {
       stop: { type: "boolean" },
       init: { type: "boolean" },
       "check-bot": { type: "boolean" },
+      serve: { type: "boolean" },
+      chat: { type: "boolean" },
+      replies: { type: "boolean" },
       interactive: { type: "boolean" },
       events: { type: "boolean" },
       slack: { type: "boolean" },
@@ -38,7 +41,7 @@ async function main() {
   if (values.help) return console.log(usage);
   const message = positionals.join(" ").trim();
   const base = resolve(values["data-dir"] ?? join(homedir(), ".personal-agent"));
-  const modes = [values.interactive, values.slack, values.events].filter(Boolean);
+  const modes = [values.interactive, values.slack, values.events, values.serve, values.chat, values.replies].filter(Boolean);
   if (values["data-dir"]?.trim() === "") throw Error(usage);
   const directory = values.bot === undefined ? base : botDirectory(base, values.bot);
   const controls = [values.activity, values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
@@ -63,6 +66,17 @@ async function main() {
     if (values.init && values.bot) initBot(directory, values.bot, values.model, values.judge);
     const profile = watchProfile(directory)();
     return console.log(profile.name, directory, "配置有效", profile.model, "judge", profile.judge);
+  }
+  if (values.chat || values.replies || values.serve) {
+    if (!values.bot || modes.length !== 1 || (!values.chat && (message || values.id !== undefined)) ||
+        (values.id !== undefined && (!message || !values.id.trim()))) throw Error(usage);
+    const { chat, replies, serve } = await import("./local.ts");
+    if (values.chat) return chat(directory, values.demo, message, values.id?.trim());
+    if (values.replies) return console.log(JSON.stringify(replies(directory, values.demo), null, 2));
+    await openCatalog();
+    const profile = watchProfile(directory, !values.demo);
+    return managed(directory, values.demo ? "serve-demo" : "serve", (signal, report) =>
+      supervise((abort, ready) => serve(directory, values.demo, profile, abort, ready), signal, report));
   }
   const online = !values.demo && !values.events;
   if (online || values.bot) await openCatalog();
