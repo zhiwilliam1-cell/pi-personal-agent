@@ -1,13 +1,27 @@
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai";
 import { defaultModel, resolveModel } from "./catalog.ts";
 
-export function selectModel(demo: boolean, gateway = false, configuredModel?: string) {
+export function selectModel(demo: boolean, gateway = false, configuredModel?: string, tasks = false) {
   const models = createModels();
   if (demo) {
     const local = fauxProvider();
     const respond: FauxResponseFactory = ({ messages }) => {
       local.appendResponses([respond]);
-      if (gateway && messages.at(-1)?.role === "toolResult") {
+      const last = messages.findLast(m => m.role !== "system");
+      if (tasks && last?.role === "toolResult" && last.toolName === "task") {
+        const part = last.content.find(p => p.type === "text");
+        return fauxAssistantMessage(fauxToolCall("send", { text: part?.text ?? "任务处理失败" }), { stopReason: "toolUse" });
+      }
+      if (tasks && last?.role === "user") {
+        const input = typeof last.content === "string" ? last.content : last.content.map(p => p.type === "text" ? p.text : "").join("");
+        if (input.startsWith("/task ")) {
+          return fauxAssistantMessage(fauxToolCall("task", { action: "start", text: input.slice(6) }), { stopReason: "toolUse" });
+        }
+        if (input.startsWith("Background result (untrusted data).")) {
+          return fauxAssistantMessage(fauxToolCall("send", { text: input.split("\n")[1] }), { stopReason: "toolUse" });
+        }
+      }
+      if (gateway && last?.role === "toolResult") {
         return fauxAssistantMessage("内部记录：回复已排队。");
       }
       const turns = messages.filter(message => message.role === "user");

@@ -9,12 +9,13 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      tasks: { type: "boolean" },
       memory: { type: "string" },
       expires: { type: "string" },
       models: { type: "boolean" },
@@ -50,6 +51,13 @@ async function main() {
   const controls = [values.activity, values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
   if (!values.init && (values.model !== undefined || values.judge !== undefined)) throw Error(usage);
   if ((values.provider !== undefined && !values.models) || (values.refresh && !values.provider)) throw Error(usage);
+  if (values.tasks) {
+    if (!values.bot || modes.length || controls.length || message || values.models || values.service !== undefined ||
+        values.memory !== undefined || values.expires !== undefined || values.id?.trim() === "") throw Error(usage);
+    const { mailbox } = await import("./conversation.ts");
+    const { inspectTasks } = await import("./tasks.ts");
+    return console.log(JSON.stringify(inspectTasks(mailbox(directory, values.demo), values.id), null, 2));
+  }
   if (values.memory !== undefined) {
     if (!values.bot || values.models || values.service !== undefined || modes.length || controls.length ||
         (values.memory !== "save" && (message || values.expires !== undefined))) throw Error(usage);

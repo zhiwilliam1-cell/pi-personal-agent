@@ -1,3 +1,4 @@
+import { taskPool, childRunner, type RunStep } from "./tasks.ts";
 import { bindSlack } from "./conversation.ts";
 import type { Identity } from "./slack-message.ts";
 import { enqueue, threadScope } from "./mailbox.ts";
@@ -16,6 +17,7 @@ type Options = BotOptions & {
   events?: boolean;
   localOnly?: boolean;
   singleId?: string;
+  runChild?: RunStep;
 };
 const mainScope = threadScope("local", "");
 
@@ -47,7 +49,7 @@ export function gateway(options: Options) {
   try {
     if (options.slack && options.profile) bindSlack(db, dirname(options.directory), options.slack);
     if (localOnly && db.prepare(`SELECT 1 FROM inbox WHERE state='running'
-      AND json_extract(event,'$.channel')!='local' AND json_extract(event,'$.reason')='direct'`).get())
+      AND json_extract(event,'$.channel')!='local' AND json_extract(event,'$.reason') IN ('direct','task')`).get())
       throw Error("请先恢复原消息渠道以完成中断的私聊");
   } catch (error) {
     db.close();
@@ -110,7 +112,12 @@ export function gateway(options: Options) {
   let activeScope = "";
   let closing: Promise<void> | undefined;
 
+  const pool = options.profile && !options.singleId
+    ? taskPool(db, options.demo, options.runChild ?? childRunner(options.directory, options.demo, options.profile))
+    : undefined;
   const actions: Actions = {
+    pendingTasks: () => current.reason === "direct" ? pool?.pending() : undefined,
+    task: pool ? (call, input) => pool.request(current, call, input) : undefined,
     localAnswer: () => !!options.profile && current.channel === "local" && current.id.startsWith("ask:"),
     route: () => JSON.stringify({
       via: current.channel === "local" ? "terminal" : options.slack ? "slack" : "events",
@@ -126,11 +133,11 @@ export function gateway(options: Options) {
     },
     history() {
       return db.prepare(`SELECT json_extract(event,'$.text') AS text, due FROM inbox
-        WHERE scope=? AND due<=? AND (? OR json_extract(event,'$.reason') != 'direct')
+        WHERE scope=? AND due<=? AND (? OR json_extract(event,'$.reason') NOT IN ('direct','task'))
         ORDER BY due DESC,rowid DESC LIMIT 20`).all(activeScope, Date.now(), Number(!options.profile || current.reason === "direct"));
     },
     schedule(seconds, task) {
-      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 2592000 || !task.trim() || current.reason === "patrol")
+      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 2592000 || !task.trim() || (current.reason === "patrol" || current.reason === "task"))
         throw Error("Invalid or recursive patrol");
       receive({ ...current, activity: undefined, id: "patrol:" + current.id, ts: "", reason: "patrol", text: "Scheduled check: " + task },
         Date.now() + seconds * 1000);
@@ -154,7 +161,7 @@ export function gateway(options: Options) {
       // A private transcript must never be replayed to a group or scheduled check.
       if (!db.prepare("UPDATE inbox SET state='running' WHERE id=? AND state=?").run(event.id, status).changes) return;
       if (!options.profile) await bot.prepare(scope);
-      else if (event.reason === "direct") await bot.prepare(mainScope);
+      else if (event.reason === "direct" || event.reason === "task") await bot.prepare(mainScope);
       else await bot.prepare(scope + "-public", event.channel === "local" ? options.directory : groupBase);
       if (event.reason === "patrol") {
         // A late explicit check counts at execution time, not its original due time.
@@ -197,6 +204,7 @@ export function gateway(options: Options) {
   }
 
   async function work() {
+    pool?.pump();
     const next = db.prepare(`SELECT event,scope,state,batch FROM inbox AS i
       WHERE state IN ('pending','judging','running','ready') AND due<=$now
       AND ($single IS NULL OR id=$single OR state='running')
@@ -252,7 +260,9 @@ export function gateway(options: Options) {
         try {
           await worker;
         } finally {
-          try { await bot.close(); } finally { db.close(); }
+          try { await bot.close(); } finally {
+            try { await pool?.close(); } finally { db.close(); }
+          }
         }
       })();
     },
