@@ -1,9 +1,10 @@
+import type { ProfileSource } from "./profile.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { runChannel } from "./runtime.ts";
 
-export function terminal(directory: string, demo: boolean) {
+export function terminal(directory: string, demo: boolean, profile?: ProfileSource) {
   return runChannel({
     deliver: async (_, kind, value) => console.log(kind === "send" ? value : `:${value}:`),
     async listen(inbox) {
@@ -20,5 +21,5 @@ export function terminal(directory: string, demo: boolean) {
         lines.close();
       }
     },
-  }, { directory: join(directory, demo ? "terminal-demo" : "terminal"), demo });
+  }, { profile, directory: join(directory, demo ? "terminal-demo" : "terminal"), demo });
 }

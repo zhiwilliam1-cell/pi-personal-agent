@@ -1,3 +1,4 @@
+import type { ProfileSource } from "./profile.ts";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Event } from "./channel.ts";
@@ -14,7 +15,7 @@ function parseEvent(line: string): Event | { withdraw: string } {
   return { id, channel, thread, ts: id, text, reason };
 }
 
-export function events(directory: string) {
+export function events(directory: string, profile?: ProfileSource) {
   return runChannel({
     async listen(inbox) {
       const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -33,5 +34,5 @@ export function events(directory: string) {
     async deliver({ id, channel, thread }, kind, value) {
       console.log(JSON.stringify({ id, channel, thread, kind, value }));
     },
-  }, { directory: join(directory, "events-demo"), demo: true });
+  }, { profile, directory: join(directory, "events-demo"), demo: true });
 }

@@ -84,3 +84,19 @@ test("local events use independent scopes and deduplicate across real process re
   assert.match(resumed[0].value, /第 2 轮.*青山/);
   assert.equal(run(dir, "--events", "--slack").status, 1);
 });
+
+test("named profiles isolate the same request ID and never overwrite existing setup", t => {
+  const dir = workspace(t);
+  for (const bot of ["work", "home"]) {
+    assert.equal(run(dir, "--bot", bot, "--init").status, 0);
+    assert.equal(run(dir, "--bot", bot, "--check-bot").status, 0);
+    assert.equal(run(dir, "--bot", bot, "--init").status, 1);
+    assert.ok(existsSync(join(dir, "bots", bot, "workspace")));
+    assert.match(run(dir, "--bot", bot, "--demo", "--id", "same", bot).stdout, /第 1 轮/);
+  }
+  for (const bot of ["work", "home"]) {
+    assert.match(run(dir, "--bot", bot, "--demo", "上一条").stdout, new RegExp("第 2 轮.*" + bot));
+  }
+  assert.equal(run(dir, "--bot", "../outside", "--init").status, 1);
+  assert.equal(run(dir, "--bot", "missing", "--check-bot").status, 1);
+});

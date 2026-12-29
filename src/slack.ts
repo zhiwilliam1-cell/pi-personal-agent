@@ -1,3 +1,4 @@
+import type { ProfileSource } from "./profile.ts";
 import { join } from "node:path";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
@@ -42,7 +43,7 @@ function required(name: string) {
   return value;
 }
 
-export async function slack(directory: string) {
+export async function slack(directory: string, profile?: ProfileSource) {
   const owner = required("SLACK_OWNER_ID");
   const appToken = required("SLACK_APP_TOKEN");
   const token = required("SLACK_BOT_TOKEN");
@@ -92,5 +93,5 @@ export async function slack(directory: string) {
       });
     },
     stop: () => socket.disconnect(),
-  }, { directory: join(directory, "slack", identity.team, identity.bot, owner), demo: false, responsibilities });
+  }, { profile, directory: join(directory, "slack", identity.team, identity.bot, owner), demo: false, responsibilities });
 }

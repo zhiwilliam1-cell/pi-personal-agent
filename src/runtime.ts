@@ -1,11 +1,12 @@
+import type { ProfileSource } from "./profile.ts";
 import type { Channel } from "./channel.ts";
 import { gateway } from "./gateway.ts";
 import { createJudge } from "./bot.ts";
 
 export async function runChannel(channel: Channel, options: {
-  directory: string; demo: boolean; responsibilities?: string;
+  directory: string; demo: boolean; profile?: ProfileSource; responsibilities?: string;
 }) {
-  const judge = createJudge(options.demo, options.responsibilities);
+  const judge = createJudge(options.demo, options.responsibilities, options.profile?.().model);
   const app = gateway({ ...options, judge, deliver: (...args) => channel.deliver(...args) });
   let timer: NodeJS.Timeout | undefined;
   try {
