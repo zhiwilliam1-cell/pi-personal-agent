@@ -9,7 +9,7 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -20,6 +20,7 @@ async function main() {
       provider: { type: "string" },
       model: { type: "string" },
       judge: { type: "string" },
+      service: { type: "string" },
       bot: { type: "string" },
       activity: { type: "boolean" },
       status: { type: "boolean" },
@@ -47,6 +48,15 @@ async function main() {
   const controls = [values.activity, values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
   if (!values.init && (values.model !== undefined || values.judge !== undefined)) throw Error(usage);
   if ((values.provider !== undefined && !values.models) || (values.refresh && !values.provider)) throw Error(usage);
+  if (values.service !== undefined) {
+    if (!values.bot || values.models || modes.length || controls.length || message || values.id !== undefined) throw Error(usage);
+    const { service } = await import("./service.ts");
+    if (values.service === "install") {
+      await openCatalog();
+      watchProfile(directory, !values.demo);
+    }
+    return console.log(service(base, values.bot, values.demo, values.service));
+  }
   if (values.models) {
     if (controls.length || modes.length || message || values.id || values.bot) throw Error(usage);
     await openCatalog();
