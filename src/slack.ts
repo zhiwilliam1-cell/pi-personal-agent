@@ -1,3 +1,4 @@
+import { mailbox } from "./conversation.ts";
 import { handleActivity } from "./slack-activity.ts";
 import type { ProfileSource } from "./profile.ts";
 import { join } from "node:path";
@@ -96,5 +97,5 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
     async stop() {
       try { await disconnect(); } finally { await recovery?.close(); }
     },
-  }, { profile, ready, directory: data, demo: false, responsibilities });
+  }, { profile, ready, directory: profile ? mailbox(directory, false) : data, slack: identity, demo: false, responsibilities });
 }

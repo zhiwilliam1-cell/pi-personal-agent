@@ -54,7 +54,7 @@ export async function openAgent(input: Options, actions?: Actions) {
     if (result.type !== "input" || result.status !== "done") {
       throw new Error(`本轮未完成（${result.status}）。请检查模型配置和网络。`);
     }
-    if (actions) return; // Only explicit tool calls can reach the channel.
+    if (actions && !actions.localAnswer?.()) return; // External channels require explicit delivery.
     // A retried request may refer to an older turn, not the last transcript entry.
     const answer = await root.commit(tx => tx.entry(AssistantEntry, result.answer), context);
     const response = answer?.model?.[0];

@@ -1,4 +1,6 @@
+import { gateway } from "./gateway.ts";
 import { randomUUID } from "node:crypto";
+import { mailbox as data } from "./conversation.ts";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
@@ -8,8 +10,14 @@ import { enqueue } from "./mailbox.ts";
 import type { ProfileSource } from "./profile.ts";
 import { runChannel } from "./runtime.ts";
 
-function data(directory: string, demo: boolean) {
-  return join(directory, demo ? "terminal-demo" : "terminal");
+export async function single(directory: string, demo: boolean, profile: ProfileSource, requestId: string, text: string) {
+  const id = "ask:" + requestId;
+  const app = gateway({ directory: data(directory, demo), demo, profile, localOnly: true, singleId: id, deliver: async () => {} });
+  try {
+    app.receive({ id, channel: "local", thread: "", ts: id, reason: "direct", text });
+    await app.drain();
+    return app.localReply(id, text);
+  } finally { await app.close(); }
 }
 
 export function serve(directory: string, demo: boolean, profile: ProfileSource, signal: AbortSignal, ready: () => void) {
@@ -26,7 +34,7 @@ export function replies(directory: string, demo: boolean) {
   const db = new DatabaseSync(join(data(directory, demo), "gateway.sqlite"), { readOnly: true });
   try {
     return db.prepare(`SELECT o.id,o.kind,o.value FROM outbox o JOIN inbox i ON o.id=i.id
-      WHERE i.state='done' AND o.state IN ('sent','unknown') ORDER BY o.rowid DESC LIMIT 20`).all().reverse();
+      WHERE json_extract(i.event,'$.channel')='local' AND i.state='done' AND o.state IN ('sent','unknown') ORDER BY o.rowid DESC LIMIT 20`).all().reverse();
   } finally { db.close(); }
 }
 
@@ -34,8 +42,8 @@ export async function chat(directory: string, demo: boolean, message: string, re
   const mode = demo ? "serve-demo" : "serve";
   function check() {
     const status = inspectBot(directory);
-    if (status.state !== "running" || status.mode !== mode) {
-      throw Error("请先用同一助手启动 --serve" + (demo ? " --demo" : ""));
+    if (status.state !== "running" || (status.mode !== mode && !(status.mode === "slack" && !demo))) {
+      throw Error("请先用同一助手启动 --serve" + (demo ? " --demo" : " 或 --slack"));
     }
   }
   check();

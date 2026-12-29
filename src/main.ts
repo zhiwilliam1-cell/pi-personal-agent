@@ -122,8 +122,14 @@ async function main() {
   if (!message || values.id?.trim() === "" || values["data-dir"]?.trim() === "") {
     throw new Error(usage);
   }
+  if (profile) {
+    const { single } = await import("./local.ts");
+    return managed(directory, "single", async () => {
+      console.log(await single(directory, values.demo, profile, values.id?.trim() ?? randomUUID(), message));
+    });
+  }
   console.log(await ask({
-    directory, profile: profile?.(),
+    directory,
     demo: values.demo,
     message,
     requestId: values.id?.trim() ?? randomUUID(),

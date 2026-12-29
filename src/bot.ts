@@ -64,7 +64,7 @@ export function createBot(options: BotOptions, actions: Actions) {
     async shouldWake(event: Event) {
       return event.reason !== "ambient" || !!(await judge?.(event.text));
     },
-    async prepare(nextScope: string) {
+    async prepare(nextScope: string, base = options.directory) {
       if (scope !== nextScope || openedWith !== profile) {
         await agent?.close();
         agent = undefined;
@@ -72,13 +72,13 @@ export function createBot(options: BotOptions, actions: Actions) {
         openedWith = profile;
       }
       agent ??= await (options.open ?? openAgent)({
-        directory: join(options.directory, nextScope), demo: options.demo, profile,
+        directory: join(base, nextScope), demo: options.demo, profile,
       }, actions);
     },
     async run(event: Event) {
       accepting = event.reason !== "patrol";
       try {
-        await agent!.submit(event.text, event.id);
+        return await agent!.submit(event.text, event.id);
       } finally {
         accepting = false;
         await steering;

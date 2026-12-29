@@ -63,11 +63,14 @@ export async function handleActivity(request: Request, identity: Identity, inbox
 // Local metadata only. Neither the question nor the original Slack payload is printed.
 export function recentActivity(directory: string) {
   const rows = [];
-  for (const file of globSync("slack/*/*/*/gateway.sqlite", { cwd: directory })) {
+  const seen = new Set<string>();
+  for (const file of [...globSync("terminal/gateway.sqlite", { cwd: directory }), ...globSync("slack/*/*/*/gateway.sqlite", { cwd: directory })]) {
     const db = new DatabaseSync(join(directory, file), { readOnly: true });
     try {
-      for (const row of db.prepare(`SELECT due, state, json_extract(event,'$.activity') AS activity
+      for (const row of db.prepare(`SELECT id, due, state, json_extract(event,'$.activity') AS activity
         FROM inbox WHERE json_extract(event,'$.activity') IS NOT NULL ORDER BY due DESC,rowid DESC LIMIT 20`).all()) {
+        if (seen.has(String(row.id))) continue;
+        seen.add(String(row.id));
         rows.push({ at: Number(row.due), state: row.state, ...JSON.parse(String(row.activity)) });
       }
     } finally { db.close(); }
