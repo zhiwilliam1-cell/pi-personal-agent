@@ -12,8 +12,9 @@ import { selectModel } from "./model.ts";
 type Options = { directory: string; demo: boolean; profile?: Profile };
 
 export async function openAgent(input: Options, actions?: Actions) {
-  const compaction = compactionSettings();
   const { models, model } = selectModel(input.demo, !!actions, input.profile?.model);
+  const window = models.getModel(model.provider, model.modelId)?.contextWindow;
+  const compaction = compactionSettings(process.env, window);
   await mkdir(input.directory, { recursive: true, mode: 0o700 });
   const file = join(input.directory, input.demo ? "demo.sqlite" : "agent.sqlite");
   const storage = await openNodeSqliteStorage(file, { prefix: "pi_" });

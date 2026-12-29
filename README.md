@@ -29,6 +29,22 @@ npm start -- "我的项目代号是什么？"
 
 在线模式会把消息和相关上下文发给模型服务，可能产生费用。演示记录保存在 `demo.sqlite`，在线记录保存在 `agent.sqlite`，默认目录为 `~/.personal-agent`。数据库未加密。不同用户或项目请分别指定 `--data-dir`。同一个目录一次运行一条命令。
 
+## 选择模型与判断器
+
+```sh
+node src/main.ts --models --provider openai
+node src/main.ts --models --provider typesafe
+node src/main.ts --bot research --init --model openai/gpt-5.4-mini --judge off
+node src/main.ts --bot research --check-bot
+node src/main.ts --bot research --interactive
+```
+
+`--models` 列出本地目录中的聊天模型和分类器。列出模型、初始化与配置校验均不代表账号有调用权限。需要刷新动态目录时可运行 `node src/main.ts --models --provider llama.cpp --refresh`，该选项会联系指定提供方。llama.cpp 适配依赖当前固定版本的 Pi 内部模块。
+
+在线模式通过 Pi ModelRuntime 使用已有的 Pi 登录、提供方环境变量和 `~/.pi/agent/models.json` 中的兼容端点。请仅使用受信任的 Pi 配置，密钥不要写进 bot.json。提供方配置变化后重启进程。未命名的助手和新配置依次使用 `PI_MODEL`、`OPENAI_MODEL` 或默认的 `gpt-5.4-mini`。模型名称只按第一个斜杠分隔，支持模型 ID 自身带有斜杠。
+
+在命名助手的 bot.json 中设置 `judge`。省略或设为 `main` 时用主聊天模型判断，设为 `off` 时普通群消息不会唤醒助手。指定其他模型时优先使用同名分类器，布尔回答概率达到 0.5 时唤醒，否则用聊天模型判断。仅在设置了职责后判断普通群聊。配置独立服务时，判断所需的消息和职责会发送到该服务。私聊和直接点名不经过判断器。离线演示不调用判断服务。
+
 ## 常驻对话
 
 ```sh
@@ -36,14 +52,14 @@ npm run demo -- --interactive
 npm start -- --interactive
 ```
 
-第一条命令使用离线模型，通过真实的工具调用回显上一条输入。第二条需要 OpenAI 配置。每行提交一次，输入 `/exit` 或按 Ctrl-D 退出。常驻模式与单次命令分开保存会话，演示和在线模式也各自隔离。
+第一条命令使用离线模型，通过真实的工具调用回显上一条输入。第二条需要已配置的模型。每行提交一次，输入 `/exit` 或按 Ctrl-D 退出。常驻模式与单次命令分开保存会话，演示和在线模式也各自隔离。
 
 ## Slack
 
 1. 创建 Slack 应用并开启 Socket Mode，生成具有 `connections:write` 权限的应用令牌。
 2. 给 Bot 授予 `chat:write`、`reactions:write`、`im:history` 和 `app_mentions:read`，订阅 Bot 事件 `message.im`、`app_mention`。在 App Home 开放用户发消息，安装到工作区并邀请到目标频道。
 3. 如需判断普通群消息，再按需订阅 `message.channels` 或 `message.groups`，分别添加 `channels:history` 或 `groups:history`，重新安装。设置 `SLACK_RESPONSIBILITIES` 描述助手职责，例如“跟进项目发布安排”。未设置时普通群消息只记录，不调用判断模型。
-4. 在本地环境设置 `SLACK_APP_TOKEN`、`SLACK_BOT_TOKEN`、`SLACK_OWNER_ID`（个人 Slack 成员 ID）和 `OPENAI_API_KEY`。不要把令牌写入仓库。运行 `npm start -- --slack`，私聊机器人或在频道中点名，按 Ctrl-C 退出。
+4. 在本地环境设置 `SLACK_APP_TOKEN`、`SLACK_BOT_TOKEN`、`SLACK_OWNER_ID`（个人 Slack 成员 ID）和所选模型的认证信息。不要把令牌写入仓库。运行 `npm start -- --slack`，私聊机器人或在频道中点名，按 Ctrl-C 退出。
 
 只处理指定工作区内拥有者的原始文本，忽略其他成员、机器人、编辑和附件。私聊与点名直接进入队列。普通群消息按线程聚合，静默 3 秒或累计 20 秒后可由模型判断。计时器每秒检查，繁忙时顺序等待。开启判断会把相应文本和职责发送给模型。频道中的回复对该线程的读者可见。
 
@@ -63,7 +79,7 @@ npm start -- --interactive
 
 ## 长对话压缩
 
-可在启动前设置以下环境变量。未设置的字段沿用当前 Pi Durable SDK 默认值，单次命令和常驻模式都生效。数值必须是非负安全整数。
+可在启动前设置以下环境变量。窗口小于 131072 token 时默认预留约八分之一，近期保留量与后台提前量各不超过四分之一，均不超过 SDK 默认值。更大窗口沿用 SDK 默认值。显式设置优先，单次命令和常驻模式都生效。数值必须是非负安全整数。
 
 | 环境变量 | 含义 |
 |---|---|
@@ -125,7 +141,8 @@ npm start -- --bot work --slack
 | 字段 | 含义 |
 |---|---|
 | name | 模型看到的助手名称，修改名称不移动数据 |
-| model | SDK 支持的 OpenAI 模型 ID，初始化时读取 OPENAI_MODEL。离线演示仍用模拟模型 |
+| model | Pi 聊天模型，格式为 provider/modelId。旧的 OpenAI 短名称继续生效 |
+| judge | main 跟随主模型，off 关闭普通群聊判断，也可指定独立聊天模型或分类器 |
 | thinking | off、low、medium 或 high，具体支持程度取决于模型 |
 | debounceMs / debounceMaxMs | 普通群消息聚合的静默时间与总等待上限，单位为毫秒 |
 | fallbackWakeMinutes | 空闲巡视间隔，0 关闭，可设 1 到 43200 分钟 |

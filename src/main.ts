@@ -1,3 +1,4 @@
+import { closeCatalog, modelList, openCatalog, refreshProvider } from "./catalog.ts";
 import { supervise } from "./supervisor.ts";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -8,12 +9,17 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--bot 编号] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --events] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      models: { type: "boolean" },
+      refresh: { type: "boolean" },
+      provider: { type: "string" },
+      model: { type: "string" },
+      judge: { type: "string" },
       bot: { type: "string" },
       activity: { type: "boolean" },
       status: { type: "boolean" },
@@ -36,6 +42,16 @@ async function main() {
   if (values["data-dir"]?.trim() === "") throw Error(usage);
   const directory = values.bot === undefined ? base : botDirectory(base, values.bot);
   const controls = [values.activity, values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
+  if (!values.init && (values.model !== undefined || values.judge !== undefined)) throw Error(usage);
+  if ((values.provider !== undefined && !values.models) || (values.refresh && !values.provider)) throw Error(usage);
+  if (values.models) {
+    if (controls.length || modes.length || message || values.id || values.bot) throw Error(usage);
+    await openCatalog();
+    if (values.refresh && values.provider) await refreshProvider(values.provider);
+    const rows = modelList(values.provider);
+    if (!rows.length) throw Error("此提供方没有已知模型");
+    return console.log(rows.join("\n"));
+  }
   if (controls.length) {
     if ((!values.bot && !values.activity) || modes.length || message || values.id !== undefined || controls.length > 1) throw Error(usage);
     if (values.activity) {
@@ -43,11 +59,14 @@ async function main() {
       return console.log(JSON.stringify(recentActivity(directory), null, 2));
     }
     if (values.status || values.stop) return console.log(JSON.stringify(inspectBot(directory, values.stop)));
-    if (values.init && values.bot) initBot(directory, values.bot);
+    await openCatalog();
+    if (values.init && values.bot) initBot(directory, values.bot, values.model, values.judge);
     const profile = watchProfile(directory)();
-    return console.log(profile.name, directory, "配置有效");
+    return console.log(profile.name, directory, "配置有效", profile.model, "judge", profile.judge);
   }
-  const profile = values.bot ? watchProfile(directory) : undefined;
+  const online = !values.demo && !values.events;
+  if (online || values.bot) await openCatalog();
+  const profile = values.bot ? watchProfile(directory, online) : undefined;
   if (modes.length) {
     if (message || values.id !== undefined || values["data-dir"]?.trim() === "" ||
         modes.length > 1 || (values.slack && values.demo)) throw Error(usage);
@@ -70,7 +89,7 @@ async function main() {
   }));
 }
 
-main().catch(error => {
+main().finally(closeCatalog).catch(error => {
   console.error(error instanceof Error ? error.message : "运行失败");
   process.exitCode = 1;
 });

@@ -1,14 +1,14 @@
 import type { Access } from "./workspace.ts";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createModels } from "@earendil-works/pi-ai";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { defaultModel, validateModels } from "./catalog.ts";
 
 export type Profile = {
   workspace: string;
   workspaceAccess: Access;
   name: string;
   model: string;
+  judge: string;
   thinking: "off" | "low" | "medium" | "high";
   debounceMs: number;
   debounceMaxMs: number;
@@ -22,13 +22,14 @@ export function botDirectory(base: string, id: string) {
   return join(base, "bots", id);
 }
 
-export function initBot(directory: string, name: string) {
+export function initBot(directory: string, name: string, model = defaultModel(), judge = "main") {
+  validateModels(model, judge);
   // Reserve a new directory before writing anything. Never replace an existing profile.
   mkdirSync(join(directory, ".."), { recursive: true, mode: 0o700 });
   mkdirSync(directory, { mode: 0o700 });
   mkdirSync(join(directory, "workspace"), { mode: 0o700 });
   const config = {
-    name, workspaceAccess: "off", model: process.env.OPENAI_MODEL?.trim() || "gpt-5.4-mini", thinking: "low",
+    name, workspaceAccess: "off", model, judge, thinking: "low",
     debounceMs: 3000, debounceMaxMs: 20000, fallbackWakeMinutes: 0,
   };
   const files = {
@@ -46,7 +47,7 @@ function readProfile(directory: string): Profile {
   let value;
   try { value = JSON.parse(read("bot.json")); } catch { throw Error("无法读取或解析 bot.json"); }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("bot.json 必须是对象");
-  const fields = ["workspaceAccess", "name", "model", "thinking", "debounceMs", "debounceMaxMs", "fallbackWakeMinutes"];
+  const fields = ["workspaceAccess", "judge", "name", "model", "thinking", "debounceMs", "debounceMaxMs", "fallbackWakeMinutes"];
   if (Object.keys(value).some(k => !fields.includes(k))) throw Error("bot.json 包含未知字段");
   if (typeof value.name !== "string" || !value.name.trim()) throw Error("name 不能为空");
   if (!["off", "low", "medium", "high"].includes(value.thinking)) throw Error("thinking 无效");
@@ -57,18 +58,16 @@ function readProfile(directory: string): Profile {
   if (value.fallbackWakeMinutes > 43200) throw Error("巡视间隔不能超过 30 天");
   const workspaceAccess = value.workspaceAccess === undefined ? "off" : value.workspaceAccess;
   if (!["off", "read", "write"].includes(workspaceAccess)) throw Error("workspaceAccess 无效");
-  return { ...value, workspaceAccess, workspace: join(directory, "workspace"), persona: read("persona.md"), responsibilities: read("responsibilities.md") };
+  return { ...value, judge: value.judge === undefined ? "main" : value.judge, workspaceAccess, workspace: join(directory, "workspace"), persona: read("persona.md"), responsibilities: read("responsibilities.md") };
 }
 
-export function watchProfile(directory: string) {
-  const models = createModels();
-  models.setProvider(openaiProvider());
+export function watchProfile(directory: string, online = false) {
   let active: Profile | undefined;
   let error = "";
   function refresh(): Profile {
     try {
       const next = readProfile(directory);
-      if (typeof next.model !== "string" || !models.getModel("openai", next.model)) throw Error("model 不在 SDK 目录中");
+      validateModels(next.model, next.judge, online);
       if (!active || JSON.stringify(next) !== JSON.stringify(active)) active = next;
       if (error) console.error("助手配置已恢复");
       error = "";
