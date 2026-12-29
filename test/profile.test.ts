@@ -102,3 +102,35 @@ test("idle checks coalesce missed periods, defer to explicit checks and only tar
   await resumed.close();
   assert.equal(sent.length, 4);
 });
+
+test("invalid updates revoke workspace permission until a valid profile is restored", t => {
+  const { profile, file, write } = setup(t);
+  assert.equal(profile().workspaceAccess, "off");
+  write({ workspaceAccess: "write" });
+  assert.equal(profile().workspaceAccess, "write");
+  writeFileSync(file, "{");
+  assert.equal(profile().workspaceAccess, "off");
+  write({ workspaceAccess: "read" });
+  assert.equal(profile().workspaceAccess, "read");
+  write({ workspaceAccess: "admin" });
+  assert.equal(profile().workspaceAccess, "off");
+});
+
+test("only direct turns may access files, including when switching between reasons in one scope", async t => {
+  const { directory, profile, write } = setup(t);
+  write({ workspaceAccess: "write", debounceMs: 0, debounceMaxMs: 0 });
+  const permissions: boolean[] = [];
+  const app = gateway({
+    directory, demo: true, profile, judge: async () => true, deliver: async () => {},
+    open: async (_, actions) => ({
+      async submit() { permissions.push(actions!.allowFiles!()); return undefined; },
+      async close() {},
+    }),
+  });
+  for (const reason of ["direct", "mention", "ambient", "patrol", "direct"] as const) {
+    app.receive({ ...dm, id: String(permissions.length), reason });
+    await app.drain();
+  }
+  await app.close();
+  assert.deepEqual(permissions, [true, false, false, false, true]);
+});

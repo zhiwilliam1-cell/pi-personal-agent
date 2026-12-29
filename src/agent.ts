@@ -1,3 +1,4 @@
+import { fileTools } from "./workspace.ts";
 import type { Profile } from "./profile.ts";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ export async function openAgent(input: Options, actions?: Actions) {
   const profile = input.profile;
   if (profile) registry.install(defineExtension({
     name: "identity",
+    tools: fileTools(profile.workspace, profile.workspaceAccess, actions?.allowFiles),
     sections: [section("identity", () => [profile.name, profile.persona, profile.responsibilities].join("\n"))],
   }));
   if (actions) registry.install(messaging(actions, () => root));

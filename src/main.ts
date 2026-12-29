@@ -4,15 +4,18 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { terminal } from "./terminal.ts";
 import { botDirectory, initBot, watchProfile } from "./profile.ts";
+import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--bot 编号] [--init | --check-bot] [--demo] [--interactive | --slack | --events] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--bot 编号] [--init | --check-bot | --status | --stop] [--demo] [--interactive | --slack | --events] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
       bot: { type: "string" },
+      status: { type: "boolean" },
+      stop: { type: "boolean" },
       init: { type: "boolean" },
       "check-bot": { type: "boolean" },
       interactive: { type: "boolean" },
@@ -30,8 +33,10 @@ async function main() {
   const modes = [values.interactive, values.slack, values.events].filter(Boolean);
   if (values["data-dir"]?.trim() === "") throw Error(usage);
   const directory = values.bot === undefined ? base : botDirectory(base, values.bot);
-  if (values.init || values["check-bot"]) {
-    if (!values.bot || modes.length || message || values.id !== undefined || (values.init && values["check-bot"])) throw Error(usage);
+  const controls = [values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
+  if (controls.length) {
+    if (!values.bot || modes.length || message || values.id !== undefined || controls.length > 1) throw Error(usage);
+    if (values.status || values.stop) return console.log(JSON.stringify(inspectBot(directory, values.stop)));
     if (values.init) initBot(directory, values.bot);
     const profile = watchProfile(directory)();
     return console.log(profile.name, directory, "配置有效");
@@ -40,9 +45,13 @@ async function main() {
   if (modes.length) {
     if (message || values.id !== undefined || values["data-dir"]?.trim() === "" ||
         modes.length > 1 || (values.slack && values.demo)) throw Error(usage);
-    if (values.events) return (await import("./events.ts")).events(directory, profile);
-    if (values.slack) return (await import("./slack.ts")).slack(directory, profile);
-    return terminal(directory, values.demo, profile);
+    const mode = values.events ? "events" : values.slack ? "slack" : "terminal";
+    const run = async (signal?: AbortSignal) => {
+      if (values.events) return (await import("./events.ts")).events(directory, profile, signal);
+      if (values.slack) return (await import("./slack.ts")).slack(directory, profile, signal);
+      return terminal(directory, values.demo, profile, signal);
+    };
+    return profile ? managed(directory, mode, run) : run();
   }
   if (!message || values.id?.trim() === "" || values["data-dir"]?.trim() === "") {
     throw new Error(usage);

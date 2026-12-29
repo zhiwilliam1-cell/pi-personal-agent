@@ -15,12 +15,14 @@ function parseEvent(line: string): Event | { withdraw: string } {
   return { id, channel, thread, ts: id, text, reason };
 }
 
-export function events(directory: string, profile?: ProfileSource) {
+export function events(directory: string, profile?: ProfileSource, signal?: AbortSignal) {
   return runChannel({
     async listen(inbox) {
-      const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      if (signal?.aborted) return;
+      const input = createInterface({ input: process.stdin, crlfDelay: Infinity, signal });
       try {
         for await (const line of input) {
+          if (signal?.aborted) break;
           if (!line.trim()) continue;
           const event = parseEvent(line);
           if ("withdraw" in event) inbox.withdraw(event.withdraw);

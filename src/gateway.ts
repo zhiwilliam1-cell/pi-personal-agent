@@ -83,6 +83,7 @@ export function gateway(options: Options) {
   let closing: Promise<void> | undefined;
 
   const actions: Actions = {
+    allowFiles: () => current.reason === "direct",
     queue(kind, value) {
       if (!value.trim() || value.length > 4000) throw Error("Invalid message length");
       if (kind === "react" && (!current.ts || !/^[a-z0-9_+-]{1,64}$/.test(value))) throw Error("Invalid reaction");

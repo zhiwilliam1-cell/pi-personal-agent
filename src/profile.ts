@@ -1,9 +1,12 @@
+import type { Access } from "./workspace.ts";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 
 export type Profile = {
+  workspace: string;
+  workspaceAccess: Access;
   name: string;
   model: string;
   thinking: "off" | "low" | "medium" | "high";
@@ -25,7 +28,7 @@ export function initBot(directory: string, name: string) {
   mkdirSync(directory, { mode: 0o700 });
   mkdirSync(join(directory, "workspace"), { mode: 0o700 });
   const config = {
-    name, model: process.env.OPENAI_MODEL?.trim() || "gpt-5.4-mini", thinking: "low",
+    name, workspaceAccess: "off", model: process.env.OPENAI_MODEL?.trim() || "gpt-5.4-mini", thinking: "low",
     debounceMs: 3000, debounceMaxMs: 20000, fallbackWakeMinutes: 0,
   };
   const files = {
@@ -43,7 +46,7 @@ function readProfile(directory: string): Profile {
   let value;
   try { value = JSON.parse(read("bot.json")); } catch { throw Error("无法读取或解析 bot.json"); }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("bot.json 必须是对象");
-  const fields = ["name", "model", "thinking", "debounceMs", "debounceMaxMs", "fallbackWakeMinutes"];
+  const fields = ["workspaceAccess", "name", "model", "thinking", "debounceMs", "debounceMaxMs", "fallbackWakeMinutes"];
   if (Object.keys(value).some(k => !fields.includes(k))) throw Error("bot.json 包含未知字段");
   if (typeof value.name !== "string" || !value.name.trim()) throw Error("name 不能为空");
   if (!["off", "low", "medium", "high"].includes(value.thinking)) throw Error("thinking 无效");
@@ -52,7 +55,9 @@ function readProfile(directory: string): Profile {
   }
   if (value.debounceMaxMs < value.debounceMs || value.debounceMaxMs > 600000) throw Error("debounceMaxMs 无效");
   if (value.fallbackWakeMinutes > 43200) throw Error("巡视间隔不能超过 30 天");
-  return { ...value, persona: read("persona.md"), responsibilities: read("responsibilities.md") };
+  const workspaceAccess = value.workspaceAccess === undefined ? "off" : value.workspaceAccess;
+  if (!["off", "read", "write"].includes(workspaceAccess)) throw Error("workspaceAccess 无效");
+  return { ...value, workspaceAccess, workspace: join(directory, "workspace"), persona: read("persona.md"), responsibilities: read("responsibilities.md") };
 }
 
 export function watchProfile(directory: string) {
@@ -70,8 +75,10 @@ export function watchProfile(directory: string) {
       return active;
     } catch (cause) {
       if (!active) throw cause;
+      // Retain the previous identity, but never prolong file access on a bad update.
+      if (active.workspaceAccess !== "off") active = { ...active, workspaceAccess: "off" };
       const message = cause instanceof Error ? cause.message : "配置错误";
-      if (message !== error) console.error("沿用上次有效配置", message);
+      if (message !== error) console.error("沿用上次有效配置，文件权限已关闭", message);
       error = message;
       return active;
     }

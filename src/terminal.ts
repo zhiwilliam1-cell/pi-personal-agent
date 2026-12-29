@@ -4,13 +4,15 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { runChannel } from "./runtime.ts";
 
-export function terminal(directory: string, demo: boolean, profile?: ProfileSource) {
+export function terminal(directory: string, demo: boolean, profile?: ProfileSource, signal?: AbortSignal) {
   return runChannel({
     deliver: async (_, kind, value) => console.log(kind === "send" ? value : `:${value}:`),
     async listen(inbox) {
-      const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      if (signal?.aborted) return;
+      const lines = createInterface({ input: process.stdin, crlfDelay: Infinity, signal });
       try {
         for await (const line of lines) {
+          if (signal?.aborted) break;
           if (!line.trim()) continue;
           if (line.trim() === "/exit") break;
           const id = randomUUID();
