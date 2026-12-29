@@ -11,3 +11,11 @@ test("compaction preserves SDK defaults and accepts zero to disable background w
     assert.throws(() => compactionSettings({ PI_BACKGROUND_TOKENS: n }), /PI_BACKGROUND_TOKENS/);
   }
 });
+
+test("small models retain headroom and explicit overrides", () => {
+  assert.deepEqual(compactionSettings({}, 8192), {
+    reserveTokens: 1024, keepRecentTokens: 2048, backgroundTokens: 2048,
+  });
+  assert.equal(compactionSettings({ PI_BACKGROUND_TOKENS: "0" }, 8192).backgroundTokens, 0);
+  assert.deepEqual(compactionSettings({}, 131072), {});
+});

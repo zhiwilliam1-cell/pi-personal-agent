@@ -1,5 +1,5 @@
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { defaultModel, resolveModel } from "./catalog.ts";
 
 export function selectModel(demo: boolean, gateway = false, configuredModel?: string) {
   const models = createModels();
@@ -24,11 +24,6 @@ export function selectModel(demo: boolean, gateway = false, configuredModel?: st
     return { models, model: { provider: "faux", modelId: "faux-1" } };
   }
 
-  if (!process.env.OPENAI_API_KEY?.trim()) {
-    throw new Error("请设置 OPENAI_API_KEY，或使用 npm run demo -- \"你好\" 离线体验。");
-  }
-  const modelId = configuredModel || process.env.OPENAI_MODEL?.trim() || "gpt-5.4-mini";
-  models.setProvider(openaiProvider());
-  if (!models.getModel("openai", modelId)) throw new Error("OPENAI_MODEL 不在当前 SDK 的模型目录中。");
-  return { models, model: { provider: "openai", modelId } };
+  const selected = resolveModel(configuredModel ?? defaultModel(), false, true);
+  return { models: selected.models, model: selected.model };
 }
