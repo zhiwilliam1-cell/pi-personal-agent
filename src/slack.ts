@@ -1,3 +1,4 @@
+import { slackDownload } from "./slack-files.ts";
 import { mailbox } from "./conversation.ts";
 import { handleActivity } from "./slack-activity.ts";
 import type { ProfileSource } from "./profile.ts";
@@ -32,6 +33,7 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
   const data = join(directory, "slack", identity.team, identity.bot, owner);
   let recovery: ReturnType<typeof slackRecovery> | undefined;
   return runChannel({
+    fetchFile: slackDownload(token),
     deliver: async (event, kind, value) => {
       if (kind === "react") {
         await web.reactions.add({ channel: event.channel, timestamp: event.ts, name: value });

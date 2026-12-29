@@ -1,3 +1,5 @@
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { contents, maxFile } from "./attachments.ts";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,6 +9,7 @@ import { obj, str } from "@earendil-works/pi-schema";
 export type Access = "off" | "read" | "write";
 const limit = 64 * 1024;
 const filename = /^[\p{L}\p{N}_-][\p{L}\p{N} _.-]{0,120}\.(md|txt|csv|json)$/iu;
+const imageName = /^[\p{L}\p{N}_-][\p{L}\p{N} _.-]{0,120}\.(png|jpe?g|webp|gif|bmp|tiff?)$/iu;
 const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
 
 export function workspace(root: string, access: Access, allowed: () => boolean = () => true) {
@@ -21,26 +24,33 @@ export function workspace(root: string, access: Access, allowed: () => boolean =
   function valid(text: string) {
     if (Buffer.byteLength(text) > limit || text.includes("\0")) throw Error("仅允许 64 KiB 以内的文本");
   }
-  function read(name: string) {
+  function bytes(name: string, image = false) {
     check();
-    const file = path(name);
+    const file = image && imageName.test(name) ? join(root, name) : path(name);
     if (!lstatSync(file).isFile()) throw Error("需要普通文件");
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = fstatSync(fd);
-      if (!info.isFile() || info.nlink !== 1 || info.size > limit) throw Error("不能读取链接或过大的文件");
-      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
-      valid(text);
-      return text;
+      if (!info.isFile() || info.nlink !== 1 || info.size > (image ? maxFile : limit)) throw Error("不能读取链接或过大的文件");
+      return readFileSync(fd);
     } finally {
       closeSync(fd);
     }
   }
+  function read(name: string) {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes(name));
+    valid(text);
+    return text;
+  }
   return {
+    image(name: string) {
+      if (!imageName.test(name)) throw Error("需要图片文件");
+      return bytes(name, true);
+    },
     list() {
       check();
       return readdirSync(root, { withFileTypes: true }).filter(item =>
-        item.isFile() && filename.test(item.name) && lstatSync(path(item.name)).nlink === 1
+        item.isFile() && (filename.test(item.name) || imageName.test(item.name)) && lstatSync(join(root, item.name)).nlink === 1
       ).map(item => item.name).sort();
     },
     read,
@@ -70,7 +80,7 @@ export function workspace(root: string, access: Access, allowed: () => boolean =
   };
 }
 
-export function fileTools(root: string, access: Access, allowed?: () => boolean) {
+export function fileTools(root: string, access: Access, allowed?: () => boolean, model?: Model<Api>) {
   if (access === "off") return [];
   function writable(name: string) {
     if (/^(agents(?:\.override)?|claude)\.md$/i.test(name)) throw Error("请在本机编辑助手指令");
@@ -82,8 +92,14 @@ export function fileTools(root: string, access: Access, allowed?: () => boolean)
       parameters: obj({}), replay: "safe", execute: async () => result(JSON.stringify(files.list())),
     }),
     defineTool({
-      name: "read", description: "Read one UTF-8 workspace document up to 64 KiB.",
-      parameters: obj({ name: str() }), replay: "safe", execute: async ({ name }) => result(files.read(name)),
+      name: "read", description: "Read a UTF-8 document up to 64 KiB or a workspace image up to 10 MiB.",
+      parameters: obj({ name: str() }), replay: "safe", execute: async ({ name }) => {
+        if (!imageName.test(name)) return result(files.read(name));
+        const bytes = files.image(name);
+        return { output: await contents("Workspace image", [{
+          id: name, name, size: bytes.length, mime: "image/" + name.split(".").at(-1)!.toLowerCase(), bytes,
+        }], model) };
+      },
     }),
   ];
   if (access === "read") return reads;
