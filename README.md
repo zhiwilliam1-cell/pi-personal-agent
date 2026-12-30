@@ -364,3 +364,25 @@ node src/main.ts --mcp remove docs
 使用 `node src/main.ts --bot work --mcp add notes --local -- node /absolute/path/to/server.mjs` 将配置写入该助手的 `workspace/.pi/mcp.json`。项目级配置仅在 Pi 已信任该工作目录时生效。通过 `node src/main.ts --bot work --mcp list` 检查。程序不会自动修改 Pi 的信任记录。
 
 主助手与获授权的后台任务复用连接。服务配置在下次授权唤醒时刷新。可以在服务条目中用 `timeout` 指定请求超时秒数。调用超时或断线后可能已产生外部效果，请先核对结果再决定是否重试。
+
+## 一次性提醒和周期任务
+
+先初始化命名助手。可以在服务离线时编辑日程，启动同一助手的常驻网关后执行。下面的示例只操作演示数据，真实模式去掉每条命令中的 `--demo`。
+
+```sh
+node src/main.ts --bot work --demo --wake --in 90s --note "检查待办" --id todo
+node src/main.ts --bot work --demo --wake --list
+node src/main.ts --bot work --demo --wake --cancel todo
+node src/main.ts --bot work --demo --routine add morning --cron "0 9 * * 1-5" --note "回顾今日计划"
+node src/main.ts --bot work --demo --routine add check --every 2h --child "检查工作目录中有时限的事项"
+node src/main.ts --bot work --demo --routine add stamp --every 30m --run 'echo "$PI_DUE $PI_DUE_TIMES"' --timeout 20s
+node src/main.ts --bot work --demo --routine list
+node src/main.ts --bot work --demo --routine remove stamp
+node src/main.ts --bot work --demo --serve
+```
+
+- 一次性提醒可用 `--at` 指定带时区的 ISO 日期时间，或用 `--in` 指定整数时长。可选 `--from` 标注来源。重复 ID 保留首次请求，取消后也不会复活。取消已排队的单次提醒不影响之后的周期。
+- 周期名称允许字母、数字、短横线和下划线。同名覆盖，移除仅停止未来触发。固定间隔支持 s、m、h、d，最长 365 天。五段 Cron 使用系统本地时区。重启或休眠后合并漏掉的触发，计数到 1000 表示至少 1000 次。固定间隔从本轮实际触发时间重新计算。
+- 私聊可以请求管理提醒型和子任务型日程，结果发回创建时的对话。终端日程的本机回复通过 `--replies` 查看。提醒交给助手判断是否需要回复。子任务可选 `--model` 和 `--thinking`，默认沿用主模型并请求 xhigh。返回 `NO_UPDATE` 时保持安静。使用 `--routine look` 可主动开启本地时间每天 8、11、14、17、20 点的检查，实际可读范围取决于助手工作目录权限。真实模型可能产生费用。
+- 仅终端可以配置 Shell 命令。命令在助手工作目录中以当前用户权限执行，继承服务环境，额外获得 PI_FROM、PI_DUE（UTC）和 PI_DUE_TIMES。只使用可信命令，避免输出密钥。默认超时 10 分钟，上限 1 天。成功时不调用模型。服务正常退出时停止运行中的命令，异常重启后将未确认的执行标为中断，不重放。
+- 同名命令或子任务未结束时跳过新一轮。连续失败仅首次唤醒，成功后重新计数。数据库保留最近七天的已结束运行记录，列表显示最近一次状态和跳过次数，命令输出最多保留末尾 2000 个字符。提醒的 queued 状态表示已进入投递队列。

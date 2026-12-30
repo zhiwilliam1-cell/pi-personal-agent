@@ -22,7 +22,8 @@
     "@earendil-works/pi-mcp": "1.11.0",
     "@earendil-works/pi-schema": "1.11.0",
     "@slack/socket-mode": "3.2.1",
-    "@slack/web-api": "8.10.0"
+    "@slack/web-api": "8.10.0",
+    "croner": "10.0.1"
   },
   "devDependencies": {
     "@types/node": "24.10.1",
