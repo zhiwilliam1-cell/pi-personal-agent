@@ -42,3 +42,14 @@ export function bindSlack(db: DatabaseSync, base: string, identity: Identity) {
     if (migrate) db.exec("DETACH DATABASE legacy");
   }
 }
+
+// A channel may share the main private conversation only with its original account.
+export type Remote = { platform: "telegram"; bot: string; owner: string };
+
+export function bindRemote(db: DatabaseSync, remote: Remote) {
+  if (![remote.bot, remote.owner].every(id => /^[1-9]\d{0,19}$/.test(id))) throw Error("渠道身份无效");
+  db.exec("CREATE TABLE IF NOT EXISTS channel_accounts(platform TEXT PRIMARY KEY, bot TEXT, owner TEXT)");
+  db.prepare("INSERT OR IGNORE INTO channel_accounts VALUES(?,?,?)").run(remote.platform, remote.bot, remote.owner);
+  const row = db.prepare("SELECT bot,owner FROM channel_accounts WHERE platform=?").get(remote.platform);
+  if (row?.bot !== remote.bot || row.owner !== remote.owner) throw Error("该助手已绑定其他渠道身份，请使用独立的助手编号");
+}

@@ -42,8 +42,8 @@ export async function chat(directory: string, demo: boolean, message: string, re
   const mode = demo ? "serve-demo" : "serve";
   function check() {
     const status = inspectBot(directory);
-    if (status.state !== "running" || (status.mode !== mode && !(status.mode === "slack" && !demo))) {
-      throw Error("请先用同一助手启动 --serve" + (demo ? " --demo" : " 或 --slack"));
+    if (status.state !== "running" || (status.mode !== mode && !(["slack", "telegram"].includes(status.mode) && !demo))) {
+      throw Error("请先用同一助手启动 --serve" + (demo ? " --demo" : "、--slack 或 --telegram"));
     }
   }
   check();

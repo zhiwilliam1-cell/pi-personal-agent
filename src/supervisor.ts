@@ -8,10 +8,10 @@ type Start = (signal: AbortSignal, ready: () => void) => Promise<void>;
 
 function retry(error: unknown) {
   const e = error as { code?: string; statusCode?: number; retryAfter?: number };
-  if (e?.code === "slack_webapi_rate_limited_error") {
+  if (e?.code === "channel_rate_limit" || e?.code === "slack_webapi_rate_limited_error") {
     return { reason: "rate_limit" as const, delay: Math.max(60, e.retryAfter || 60) * 1000 };
   }
-  if (e?.code === "slack_webapi_request_error" || e?.code === "slack_socket_mode_websocket_error" ||
+  if (e?.code === "channel_network" || e?.code === "slack_webapi_request_error" || e?.code === "slack_socket_mode_websocket_error" ||
       (e?.code === "slack_webapi_http_error" && (e.statusCode ?? 0) >= 500)) {
     return { reason: "network" as const, delay: 60000 };
   }
