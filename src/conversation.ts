@@ -44,7 +44,7 @@ export function bindSlack(db: DatabaseSync, base: string, identity: Identity) {
 }
 
 // A channel may share the main private conversation only with its original account.
-export type Remote = { platform: "telegram"; bot: string; owner: string };
+export type Remote = { platform: "telegram" | "discord"; bot: string; owner: string };
 
 export function bindRemote(db: DatabaseSync, remote: Remote) {
   if (![remote.bot, remote.owner].every(id => /^[1-9]\d{0,19}$/.test(id))) throw Error("渠道身份无效");

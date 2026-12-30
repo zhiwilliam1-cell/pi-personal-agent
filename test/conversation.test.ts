@@ -147,3 +147,25 @@ test("Telegram and Slack drain only their own pending rows and share owner conte
   await last.close();
   assert.deepEqual(sent.map(row => row[0]), ["telegram:7", "D1", "telegram:7"]);
 });
+
+test("Discord withdrawals cancel pending edits, late replays and never consume Telegram work", async t => {
+  const { options, sent } = setup(t);
+  const discord = { ...options, slack: undefined, remote: { platform: "discord" as const, bot: "42", owner: "7" } };
+  const app = gateway(discord);
+  const event = { ...dm("8", "discord-first"), channel: "discord:123", thread: "", id: "discord:message:8" };
+  app.receive(event);
+  app.receive({ ...event, id: event.id + ":edit:1" });
+  app.withdraw(event.id);
+  app.receive({ ...event, id: event.id + ":edit:2" });
+  app.receive({ ...event, id: "tg:42:8", channel: "telegram:7" });
+  app.receive({ ...event, id: "discord:message:9", text: "keep" });
+  try { await app.drain(); } finally { await app.close(); }
+  assert.deepEqual(sent.map(row => row[0]), ["discord:123"]);
+  const db = new DatabaseSync(join(options.directory, "gateway.sqlite"), { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare("SELECT id FROM outbox WHERE state='sent'").all().map(row => row.id), ["discord:message:9"]);
+  } finally { db.close(); }
+  const next = gateway({ ...discord, remote: { ...discord.remote, platform: "telegram" } });
+  try { await next.drain(); } finally { await next.close(); }
+  assert.deepEqual(sent.map(row => row[0]), ["discord:123", "telegram:7"]);
+});
