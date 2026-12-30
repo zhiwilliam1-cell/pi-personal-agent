@@ -120,3 +120,30 @@ test("an independent --chat client can use a named Slack worker without a Slack 
     } finally { await app.close(); }
   });
 });
+
+test("Telegram and Slack drain only their own pending rows and share owner context", async t => {
+  const { options, sent } = setup(t);
+  const remote = { platform: "telegram" as const, bot: "42", owner: "7" };
+  const telegram = { ...options, slack: undefined, remote };
+  const first = gateway(options);
+  first.receive(dm("9", "slack-pending"));
+  await first.close();
+  const second = gateway(telegram);
+  const event = { ...dm("8", "telegram-first"), channel: "telegram:7", thread: "", id: "tg:42:8" };
+  second.receive(event);
+  second.receive(event);
+  await second.drain();
+  second.receive({ ...event, id: "tg:42:10", text: "telegram-pending" });
+  await second.close();
+  assert.deepEqual(sent.map(row => row[0]), ["telegram:7"]);
+  const third = gateway(options);
+  await third.drain();
+  await third.close();
+  assert.deepEqual(sent.map(row => row[0]), ["telegram:7", "D1"]);
+  assert.match(sent[1][2], /第 2 轮.*telegram-first/);
+  assert.throws(() => gateway({ ...telegram, remote: { ...remote, owner: "8" } }), /其他渠道身份/);
+  const last = gateway(telegram);
+  await last.drain();
+  await last.close();
+  assert.deepEqual(sent.map(row => row[0]), ["telegram:7", "D1", "telegram:7"]);
+});

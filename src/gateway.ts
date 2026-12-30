@@ -2,7 +2,7 @@ import { manage, scheduler } from "./routines.ts";
 import { mcpPool } from "./mcp.ts";
 import { attachments, type FetchFile } from "./attachments.ts";
 import { taskPool, childRunner, type RunStep } from "./tasks.ts";
-import { bindSlack } from "./conversation.ts";
+import { bindSlack, bindRemote, type Remote } from "./conversation.ts";
 import type { Identity } from "./slack-message.ts";
 import { setupMailbox, enqueue, threadScope } from "./mailbox.ts";
 import { mkdirSync } from "node:fs";
@@ -17,6 +17,7 @@ export type { Deliver, Event } from "./channel.ts";
 type Options = BotOptions & {
   deliver: Deliver;
   fetchFile?: FetchFile;
+  remote?: Remote;
   slack?: Identity;
   events?: boolean;
   localOnly?: boolean;
@@ -42,13 +43,22 @@ export function gateway(options: Options) {
   `);
   const localOnly = !!options.localOnly;
   const slack = options.slack;
+  const remote = options.remote;
+  db.function("routable", channel => {
+    if (channel === "local") return 1;
+    if (localOnly || typeof channel !== "string") return 0;
+    if (remote) return Number(channel.startsWith(remote.platform + ":"));
+    if (slack) return Number(/^[A-Z0-9]+$/.test(channel));
+    return 1;
+  });
   const groupBase = options.profile && slack
     ? join(dirname(options.directory), "slack", slack.team, slack.bot, slack.owner)
     : options.directory;
   try {
+    if (remote) bindRemote(db, remote);
     if (options.slack && options.profile) bindSlack(db, dirname(options.directory), options.slack);
-    if (localOnly && db.prepare(`SELECT 1 FROM inbox WHERE state='running'
-      AND json_extract(event,'$.channel')!='local' AND json_extract(event,'$.reason') IN ('direct','task')`).get())
+    if (db.prepare(`SELECT 1 FROM inbox WHERE state='running'
+      AND NOT routable(json_extract(event,'$.channel')) AND json_extract(event,'$.reason') IN ('direct','task')`).get())
       throw Error("请先恢复原消息渠道以完成中断的私聊");
   } catch (error) {
     db.close();
@@ -135,13 +145,14 @@ export function gateway(options: Options) {
     task: pool ? (call, input) => pool.request(current, call, input) : undefined,
     localAnswer: () => !!options.profile && current.channel === "local" && current.id.startsWith("ask:"),
     route: () => JSON.stringify({
-      via: current.channel === "local" ? "terminal" : options.slack ? "slack" : "events",
+      via: current.channel === "local" ? "terminal" : (remote?.platform ?? (slack ? "slack" : "events")),
+      ...(remote && current.channel !== "local" ? { maxText: 32768, reactions: "eyes heart fire clap tada thinking thumbsup thumbsdown ok_hand" } : {}),
       channel: current.channel, thread: current.thread, reason: current.reason,
     }),
     memorySource: () => current.reason === "direct" ? current.id : undefined,
     allowFiles: () => current.reason === "direct",
     queue(kind, value) {
-      if (!value.trim() || (current.channel !== "local" && value.length > 4000)) throw Error("Invalid message length");
+      if (!value.trim() || (current.channel !== "local" && value.length > (remote && kind === "send" ? 32768 : 4000))) throw Error("Invalid message length");
       if (kind === "react" && (!current.ts || !/^[a-z0-9_+-]{1,64}$/.test(value))) throw Error("Invalid reaction");
       // At most one of each action per wake, even if a tool is interrupted.
       db.prepare("INSERT OR IGNORE INTO outbox(id,kind,value) VALUES(?,?,?)").run(current.id, kind, value);
@@ -193,8 +204,8 @@ export function gateway(options: Options) {
       // A crash or lost receipt after this point must not replay the external effect.
       delivery.run("unknown", event.id, kind);
       try {
-        // A local client reads its own outbox. Never pass its content to Slack.
-        if (!(options.profile && (options.slack || options.events) && event.channel === "local"))
+        // A local client reads its own outbox. Never pass its content to a remote channel.
+        if (!(options.profile && (remote || slack || options.events) && event.channel === "local"))
           await options.deliver(event, kind, String(row.value));
         delivery.run("sent", event.id, kind);
       } catch {
@@ -208,9 +219,9 @@ export function gateway(options: Options) {
   // scheduled check takes precedence, including while the process is offline.
   function patrol(minutes: number, now: number) {
     if (!minutes) return;
-    if (db.prepare("SELECT 1 FROM inbox WHERE state IN ('pending','judging','running','ready') LIMIT 1").get()) return;
+    if (db.prepare("SELECT 1 FROM inbox WHERE state IN ('pending','judging','running','ready') AND routable(json_extract(event,'$.channel')) LIMIT 1").get()) return;
     const last = db.prepare(`SELECT event,due FROM inbox WHERE state='done'
-      AND json_extract(event,'$.reason')='direct' AND (? OR json_extract(event,'$.channel')='local') ORDER BY due DESC,rowid DESC LIMIT 1`).get(Number(!localOnly));
+      AND json_extract(event,'$.reason')='direct' AND routable(json_extract(event,'$.channel')) ORDER BY due DESC,rowid DESC LIMIT 1`).get();
     if (!last) return;
     const check = db.prepare("SELECT started FROM patrol_clock").get();
     const anchor = Math.max(Number(last.due), Number(check?.started ?? 0));
@@ -226,7 +237,7 @@ export function gateway(options: Options) {
     const next = db.prepare(`SELECT event,scope,state,batch FROM inbox AS i
       WHERE state IN ('pending','judging','running','ready') AND due<=$now
       AND ($single IS NULL OR id=$single OR state='running')
-      AND ($allChannels OR json_extract(event,'$.channel')='local')
+      AND routable(json_extract(event,'$.channel'))
       AND (state!='pending' OR json_extract(event,'$.reason')!='ambient' OR due<=$now-$maximum
         OR NOT EXISTS (SELECT 1 FROM inbox AS j WHERE j.scope=i.scope AND j.state='pending'
           AND json_extract(j.event,'$.reason')='ambient' AND j.due>$now-$quiet))
@@ -236,7 +247,7 @@ export function gateway(options: Options) {
       const now = Date.now();
       if (!options.singleId) patrol(profile?.fallbackWakeMinutes ?? 0, now);
       const row = next.get({
-        $single: options.singleId ?? null, $allChannels: Number(!localOnly), $now: now,
+        $single: options.singleId ?? null, $now: now,
         $maximum: profile?.debounceMaxMs ?? 20000, $quiet: profile?.debounceMs ?? 3000,
       });
       if (!row) break;
