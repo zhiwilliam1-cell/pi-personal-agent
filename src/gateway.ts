@@ -1,9 +1,10 @@
+import { manage, scheduler } from "./routines.ts";
 import { mcpPool } from "./mcp.ts";
 import { attachments, type FetchFile } from "./attachments.ts";
 import { taskPool, childRunner, type RunStep } from "./tasks.ts";
 import { bindSlack } from "./conversation.ts";
 import type { Identity } from "./slack-message.ts";
-import { enqueue, threadScope } from "./mailbox.ts";
+import { setupMailbox, enqueue, threadScope } from "./mailbox.ts";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -29,19 +30,14 @@ export function gateway(options: Options) {
   compactionSettings(); // Reject invalid settings before accepting any events.
   mkdirSync(options.directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(options.directory, "gateway.sqlite"));
+  db.exec("PRAGMA busy_timeout=3000");
+  setupMailbox(db);
   db.exec(`
-    PRAGMA busy_timeout=3000;
     PRAGMA journal_mode=WAL;
-    CREATE TABLE IF NOT EXISTS inbox(
-      id TEXT PRIMARY KEY, scope TEXT, event TEXT, due INTEGER, batch TEXT, state TEXT DEFAULT 'pending'
-    );
     CREATE INDEX IF NOT EXISTS pending_events ON inbox(state,due);
     CREATE INDEX IF NOT EXISTS history ON inbox(scope,due);
     CREATE TABLE IF NOT EXISTS patrol_clock(
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), started INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS outbox(
-      id TEXT, kind TEXT, value TEXT, state TEXT DEFAULT 'queued', PRIMARY KEY(id,kind)
     );
   `);
   const localOnly = !!options.localOnly;
@@ -123,7 +119,12 @@ export function gateway(options: Options) {
   const pool = options.profile && !options.singleId
     ? taskPool(db, options.demo, options.runChild ?? childRunner(options.directory, options.demo, options.profile, mcp))
     : undefined;
+  const clock = pool ? scheduler(db, options.profile!().workspace) : undefined;
   const actions: Actions = {
+    routine: clock ? input => {
+      if (current.reason !== "direct") throw Error("仅限私人直接对话");
+      return manage(db, input, options.demo, current);
+    } : undefined,
     mcp,
     attachment: options.fetchFile ? id => {
       if (current.reason !== "direct") throw Error("仅限当前私聊");
@@ -260,6 +261,7 @@ export function gateway(options: Options) {
   let worker: Promise<void> | undefined;
   function drain() {
     if (closing) return closing;
+    try { clock?.tick(); } catch (error) { return Promise.reject(error); }
     return worker ??= work().finally(() => { worker = undefined; });
   }
   return {
@@ -275,6 +277,7 @@ export function gateway(options: Options) {
     close() {
       return closing ??= (async () => {
         try {
+          clock?.close();
           await worker;
           await media.close();
         } finally {
