@@ -44,6 +44,7 @@ export function gateway(options: Options) {
   const localOnly = !!options.localOnly;
   const slack = options.slack;
   const remote = options.remote;
+  const maxText = remote?.platform === "discord" ? 2000 : remote ? 32768 : 4000;
   db.function("routable", channel => {
     if (channel === "local") return 1;
     if (localOnly || typeof channel !== "string") return 0;
@@ -71,6 +72,8 @@ export function gateway(options: Options) {
         .run(event.id, JSON.stringify(event), due);
       return;
     }
+    if (remote?.platform === "discord" && event.id.includes(":edit:") &&
+        db.prepare("SELECT 1 FROM inbox WHERE id=? AND state='deleted'").get(event.id.split(":edit:")[0])) return;
     const { scope, inserted } = enqueue(db, event, due);
     if (inserted) media.prefetch(event);
     if (inserted && !event.files?.length && !closing && current && scope === activeScope &&
@@ -78,23 +81,30 @@ export function gateway(options: Options) {
       bot.offer(event, options.profile ? scope + "-public" : scope, value => state.run(value, event.id));
     }
   }
-  // Keep a tombstone even when Slack delivers deletion before the original.
+  // Keep a tombstone even when a deletion arrives before the original.
   // A withdrawn batch member invalidates the judge's snapshot, including on restart.
+  function removeOne(id: string) {
+    media.remove(id);
+    const row = db.prepare("SELECT state,batch FROM inbox WHERE id=?").get(id);
+    const leader = row?.state === "grouped" ? row.batch : id;
+    if (leader) {
+      const changed = db.prepare("UPDATE inbox SET state='pending',batch=NULL WHERE id=? AND state='judging'")
+        .run(leader).changes;
+      if (changed) db.prepare("UPDATE inbox SET state='pending',batch=NULL WHERE state='grouped' AND batch=?")
+        .run(leader);
+    }
+    db.prepare(`INSERT INTO inbox(id,scope,event,due,state) VALUES(?, '', '{}', 0, 'deleted')
+      ON CONFLICT(id) DO UPDATE SET state='deleted',event='{}',batch=NULL
+      WHERE state IN ('pending','grouped','silent','failed')`).run(id);
+  }
   function withdraw(id: string) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      media.remove(id);
-      const row = db.prepare("SELECT state,batch FROM inbox WHERE id=?").get(id);
-      const leader = row?.state === "grouped" ? row.batch : id;
-      if (leader) {
-        const changed = db.prepare("UPDATE inbox SET state='pending',batch=NULL WHERE id=? AND state='judging'")
-          .run(leader).changes;
-        if (changed) db.prepare("UPDATE inbox SET state='pending',batch=NULL WHERE state='grouped' AND batch=?")
-          .run(leader);
+      removeOne(id);
+      if (remote?.platform === "discord" && /^discord:message:\d+$/.test(id)) {
+        for (const row of db.prepare("SELECT id FROM inbox WHERE id GLOB ?").all(id + ":edit:*"))
+          removeOne(String(row.id));
       }
-      db.prepare(`INSERT INTO inbox(id,scope,event,due,state) VALUES(?, '', '{}', 0, 'deleted')
-        ON CONFLICT(id) DO UPDATE SET state='deleted',event='{}',batch=NULL
-        WHERE state IN ('pending','grouped','silent','failed')`).run(id);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -146,13 +156,14 @@ export function gateway(options: Options) {
     localAnswer: () => !!options.profile && current.channel === "local" && current.id.startsWith("ask:"),
     route: () => JSON.stringify({
       via: current.channel === "local" ? "terminal" : (remote?.platform ?? (slack ? "slack" : "events")),
-      ...(remote && current.channel !== "local" ? { maxText: 32768, reactions: "eyes heart fire clap tada thinking thumbsup thumbsdown ok_hand" } : {}),
+      ...(remote && current.channel !== "local" ? { maxText, reactions: "eyes heart fire clap tada thinking thumbsup thumbsdown ok_hand" } : {}),
       channel: current.channel, thread: current.thread, reason: current.reason,
     }),
     memorySource: () => current.reason === "direct" ? current.id : undefined,
     allowFiles: () => current.reason === "direct",
     queue(kind, value) {
-      if (!value.trim() || (current.channel !== "local" && value.length > (remote && kind === "send" ? 32768 : 4000))) throw Error("Invalid message length");
+      if (!value.trim() || (current.channel !== "local" && value.length > maxText)) throw Error("Invalid message length");
+      if (kind === "react" && remote?.platform === "discord") value = value.replace(/^:|:$/g, "");
       if (kind === "react" && (!current.ts || !/^[a-z0-9_+-]{1,64}$/.test(value))) throw Error("Invalid reaction");
       // At most one of each action per wake, even if a tool is interrupted.
       db.prepare("INSERT OR IGNORE INTO outbox(id,kind,value) VALUES(?,?,?)").run(current.id, kind, value);

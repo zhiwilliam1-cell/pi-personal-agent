@@ -10,7 +10,7 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--routine add|list|remove|look 或 --wake] [--mcp add|remove|list|login|logout] [--skills [--id 技能名]] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --telegram | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--routine add|list|remove|look 或 --wake] [--mcp add|remove|list|login|logout] [--skills [--id 技能名]] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --telegram | --discord | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const args = process.argv.slice(2);
@@ -69,6 +69,7 @@ async function main() {
       replies: { type: "boolean" },
       interactive: { type: "boolean" },
       events: { type: "boolean" },
+      discord: { type: "boolean" },
       telegram: { type: "boolean" },
       slack: { type: "boolean" },
       demo: { type: "boolean", default: false },
@@ -80,7 +81,7 @@ async function main() {
   if (values.help) return console.log(usage);
   const message = positionals.join(" ").trim();
   const base = resolve(values["data-dir"] ?? join(homedir(), ".personal-agent"));
-  const modes = [values.interactive, values.slack, values.telegram, values.events, values.serve, values.chat, values.replies].filter(Boolean);
+  const modes = [values.interactive, values.slack, values.telegram, values.discord, values.events, values.serve, values.chat, values.replies].filter(Boolean);
   if (values["data-dir"]?.trim() === "") throw Error(usage);
   const directory = values.bot === undefined ? base : botDirectory(base, values.bot);
   const controls = [values.activity, values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
@@ -163,16 +164,17 @@ async function main() {
     return managed(directory, values.demo ? "serve-demo" : "serve", (signal, report) =>
       supervise((abort, ready) => serve(directory, values.demo, profile, abort, ready), signal, report));
   }
-  if (values.telegram && (!values.bot || values.demo)) throw Error(usage);
+  if ((values.discord || values.telegram) && (!values.bot || values.demo)) throw Error(usage);
   const online = !values.demo && !values.events;
   if (online || values.bot) await openCatalog();
   const profile = values.bot ? watchProfile(directory, online) : undefined;
   if (modes.length) {
     if (message || values.id !== undefined || values["data-dir"]?.trim() === "" ||
         modes.length > 1 || (values.slack && values.demo)) throw Error(usage);
-    const mode = values.events ? "events" : values.telegram ? "telegram" : values.slack ? "slack" : "terminal";
+    const mode = values.events ? "events" : values.discord ? "discord" : values.telegram ? "telegram" : values.slack ? "slack" : "terminal";
     const run = async (signal?: AbortSignal, ready?: () => void) => {
       if (values.events) return (await import("./events.ts")).events(directory, profile, signal, ready);
+      if (values.discord) return (await import("./discord.ts")).discord(directory, profile!, signal, ready);
       if (values.telegram) return (await import("./telegram.ts")).telegram(directory, profile!, signal, ready);
       if (values.slack) return (await import("./slack.ts")).slack(directory, profile, signal, ready);
       return terminal(directory, values.demo, profile, signal, ready);
