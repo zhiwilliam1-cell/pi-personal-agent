@@ -11,6 +11,8 @@ export interface Event {
   activity?: { source: string; label: string; actionId: string; message: string; kind: "command" | "interaction" };
 }
 
+export type Upload = { name: string; bytes: Uint8Array };
+export type UploadFile = (event: Event, file: Upload) => Promise<void>;
 export type Deliver = (event: Event, kind: "send" | "react", value: string) => Promise<void>;
 
 export interface Inbox {
@@ -21,6 +23,7 @@ export interface Inbox {
 
 export interface Channel {
   fetchFile?: FetchFile;
+  uploadFile?: UploadFile;
   deliver: Deliver;
   // Start returns when outbound delivery is available. Listen ends on EOF or shutdown.
   start?(inbox: Inbox): Promise<void>;

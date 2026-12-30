@@ -32,9 +32,10 @@ export async function connectTelegram(token: string, owner: string, signal: Abor
   async function call(method: string, body: object, abort = signal) {
     try {
       const response = await request(base + "bot" + token + "/" + method, {
-        method: "POST", redirect: "error", headers: { "content-type": "application/json" },
+        method: "POST", redirect: "error",
+        headers: body instanceof FormData ? undefined : { "content-type": "application/json" },
         signal: AbortSignal.any([abort, AbortSignal.timeout(method === "getUpdates" ? 40000 : 15000)]),
-        body: JSON.stringify(body),
+        body: body instanceof FormData ? body : JSON.stringify(body),
       });
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Failure(data.error_code || response.status,
@@ -100,6 +101,15 @@ export async function connectTelegram(token: string, owner: string, signal: Abor
         }
         return Buffer.concat(chunks);
       } catch { throw Error("Telegram 文件下载失败"); }
+    },
+    async uploadFile(event, file) {
+      if (event.reason !== "direct" || event.channel !== "telegram:" + owner) throw Error("Telegram 私聊目标无效");
+      const form = new FormData();
+      form.set("chat_id", owner);
+      if (event.thread) form.set("message_thread_id", event.thread);
+      if (event.ts) form.set("reply_parameters", JSON.stringify({ message_id: Number(event.ts) }));
+      form.set("document", new Blob([Uint8Array.from(file.bytes)], { type: "application/octet-stream" }), file.name);
+      await call("sendDocument", form);
     },
     async deliver(event, kind, value) {
       const chat = /^telegram:(-?[1-9]\d*)$/.exec(event.channel)?.[1];

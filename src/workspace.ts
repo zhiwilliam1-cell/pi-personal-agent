@@ -9,6 +9,7 @@ import { obj, str } from "@earendil-works/pi-schema";
 export type Access = "off" | "read" | "write";
 const limit = 64 * 1024;
 const filename = /^[\p{L}\p{N}_-][\p{L}\p{N} _.-]{0,120}\.(md|txt|csv|json)$/iu;
+const documentName = /^[\p{L}\p{N}_-][\p{L}\p{N} _.-]{0,120}\.(pdf|docx|xlsx|pptx|zip)$/iu;
 const imageName = /^[\p{L}\p{N}_-][\p{L}\p{N} _.-]{0,120}\.(png|jpe?g|webp|gif|bmp|tiff?)$/iu;
 const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
 
@@ -24,15 +25,17 @@ export function workspace(root: string, access: Access, allowed: () => boolean =
   function valid(text: string) {
     if (Buffer.byteLength(text) > limit || text.includes("\0")) throw Error("仅允许 64 KiB 以内的文本");
   }
-  function bytes(name: string, image = false) {
+  function bytes(name: string, binary = false) {
     check();
-    const file = image && imageName.test(name) ? join(root, name) : path(name);
+    const file = binary && (imageName.test(name) || documentName.test(name)) ? join(root, name) : path(name);
     if (!lstatSync(file).isFile()) throw Error("需要普通文件");
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = fstatSync(fd);
-      if (!info.isFile() || info.nlink !== 1 || info.size > (image ? maxFile : limit)) throw Error("不能读取链接或过大的文件");
-      return readFileSync(fd);
+      if (!info.isFile() || info.nlink !== 1 || info.size > (binary ? maxFile : limit)) throw Error("不能读取链接或过大的文件");
+      const data = readFileSync(fd);
+      if (data.length > (binary ? maxFile : limit)) throw Error("文件过大");
+      return data;
     } finally {
       closeSync(fd);
     }
@@ -43,6 +46,12 @@ export function workspace(root: string, access: Access, allowed: () => boolean =
     return text;
   }
   return {
+    snapshot(name: string) {
+      if (/^(agents(?:\.override)?|claude)\.md$/i.test(name)) throw Error("不能发送助手指令");
+      const data = filename.test(name) ? Buffer.from(read(name)) : bytes(name, true);
+      if (!data.length) throw Error("不能发送空文件");
+      return data;
+    },
     image(name: string) {
       if (!imageName.test(name)) throw Error("需要图片文件");
       return bytes(name, true);
@@ -50,7 +59,7 @@ export function workspace(root: string, access: Access, allowed: () => boolean =
     list() {
       check();
       return readdirSync(root, { withFileTypes: true }).filter(item =>
-        item.isFile() && (filename.test(item.name) || imageName.test(item.name)) && lstatSync(join(root, item.name)).nlink === 1
+        item.isFile() && (filename.test(item.name) || imageName.test(item.name) || documentName.test(item.name)) && lstatSync(join(root, item.name)).nlink === 1
       ).map(item => item.name).sort();
     },
     read,

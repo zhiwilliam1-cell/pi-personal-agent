@@ -1,3 +1,4 @@
+import type { UploadFile } from "./channel.ts";
 import { slackDownload } from "./slack-files.ts";
 import { mailbox } from "./conversation.ts";
 import { handleActivity } from "./slack-activity.ts";
@@ -17,6 +18,15 @@ function required(name: string) {
   return value;
 }
 
+export function slackUpload(upload: WebClient["files"]["uploadV2"]): UploadFile {
+  return async (event, file) => {
+    if (event.reason !== "direct" || !/^D[A-Z0-9]+$/.test(event.channel)) throw Error("Slack 私聊目标无效");
+    const args = { channel_id: event.channel, filename: file.name, file: Buffer.from(file.bytes) };
+    const result = await upload(event.thread ? { ...args, thread_ts: event.thread } : args);
+    if (!result.ok) throw Error("Slack 文件上传未确认");
+  };
+}
+
 export async function slack(directory: string, profile?: ProfileSource, signal?: AbortSignal, ready?: () => void) {
   const owner = required("SLACK_OWNER_ID");
   const appToken = required("SLACK_APP_TOKEN");
@@ -34,6 +44,7 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
   let recovery: ReturnType<typeof slackRecovery> | undefined;
   return runChannel({
     fetchFile: slackDownload(token),
+    uploadFile: slackUpload(web.files.uploadV2),
     deliver: async (event, kind, value) => {
       if (kind === "react") {
         await web.reactions.add({ channel: event.channel, timestamp: event.ts, name: value });

@@ -5,7 +5,7 @@ import { mailbox, type Remote } from "./conversation.ts";
 import type { Channel, Inbox } from "./channel.ts";
 import type { ProfileSource } from "./profile.ts";
 import { runChannel } from "./runtime.ts";
-import { discordDelivery, discordDownload, snowflake, storePacket, type Packet, type Rest } from "./discord-message.ts";
+import { discordDelivery, discordDownload, discordUpload, snowflake, storePacket, type Packet, type Rest } from "./discord-message.ts";
 import { discordRecovery } from "./discord-recovery.ts";
 
 export function serialStore(save: (packet: Packet) => void, wait = (ms: number) => sleep(ms)) {
@@ -75,7 +75,7 @@ export function discordChannel(client: Client, rest: Rest, directory: string, ac
     });
   }
   return {
-    deliver: discordDelivery(rest), fetchFile: discordDownload(rest),
+    deliver: discordDelivery(rest), fetchFile: discordDownload(rest), uploadFile: discordUpload(rest),
     async start(inbox) {
       signal.throwIfAborted();
       recovery = discordRecovery(directory, account, inbox, rest);
@@ -116,11 +116,13 @@ export async function discord(root: string, profile: ProfileSource, signal = new
   const owner = process.env.DISCORD_OWNER_ID?.trim();
   if (!token || !snowflake(owner)) throw Error("请检查 DISCORD_BOT_TOKEN 和 DISCORD_OWNER_ID");
   const api = new REST({ version: "10", retries: 0, timeout: 15000 }).setToken(token);
-  const rest: Rest = async (method, path, body) => {
+  const rest: Rest = async (method, path, body, file) => {
     try {
       if (method === "GET") return await api.get(path, { signal });
       if (method === "PUT") return await api.put(path, { body, signal });
-      return await api.post(path, { body, signal });
+      return await api.post(path, { body, signal,
+        files: file ? [{ name: file.name, data: Buffer.from(file.bytes) }] : undefined,
+      });
     } catch (error) {
       const status = (error as { status?: number }).status ?? 503;
       throw Object.assign(Error("Discord API 请求失败 " + status), {
