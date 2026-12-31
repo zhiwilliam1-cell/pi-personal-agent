@@ -39,7 +39,7 @@ export type Packet = {
   d: DiscordMessage & {
     user_id?: string; emoji?: { name?: string }; ids?: string[];
     message_id?: string; user?: { id: string }; member?: { user?: { id: string } };
-    token?: string; data?: { name?: string; custom_id?: string };
+    message?: { id: string; author?: { id: string } }; token?: string; data?: { name?: string; custom_id?: string };
   };
 };
 export function storePacket(packet: Packet, identity: Remote, inbox: Inbox, session: string) {

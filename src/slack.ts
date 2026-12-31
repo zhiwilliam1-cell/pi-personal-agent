@@ -1,7 +1,7 @@
 import type { UploadFile } from "./channel.ts";
 import { slackDownload } from "./slack-files.ts";
 import { mailbox } from "./conversation.ts";
-import { handleActivity } from "./slack-activity.ts";
+import { handleActivity, slackChoice } from "./slack-activity.ts";
 import type { ProfileSource } from "./profile.ts";
 import { join } from "node:path";
 import { SocketModeClient } from "@slack/socket-mode";
@@ -43,6 +43,18 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
   const data = join(directory, "slack", identity.team, identity.bot, owner);
   let recovery: ReturnType<typeof slackRecovery> | undefined;
   return runChannel({
+    async ask(event, question) {
+      if (event.reason !== "direct" || !/^D[A-Z0-9]+$/.test(event.channel)) throw Error("Slack 私聊目标无效");
+      await web.chat.postMessage({
+        channel: event.channel, thread_ts: event.thread || undefined, text: question.text, mrkdwn: false,
+        blocks: [
+          { type: "section", text: { type: "plain_text", text: question.text } },
+          { type: "actions", elements: question.buttons.map(b => ({
+            type: "button", action_id: b.id, text: { type: "plain_text", text: b.label },
+          })) },
+        ],
+      });
+    },
     fetchFile: slackDownload(token),
     uploadFile: slackUpload(web.files.uploadV2),
     deliver: async (event, kind, value) => {
@@ -66,6 +78,12 @@ export async function slack(directory: string, profile?: ProfileSource, signal?:
       socket.on("slack_event", async request => {
         try {
           if (request.type === "interactive" || request.type === "slash_commands") {
+            if (request.type === "interactive" && request.body.actions?.[0]?.action_id?.startsWith("once:")) {
+              const update = slackChoice(request, identity, app);
+              await request.ack();
+              if (update) await web.chat.update({ ...update, blocks: [{ type: "section", text: { type: "plain_text", text: update.text } }] });
+              return;
+            }
             await handleActivity(request, identity, app);
             return;
           }

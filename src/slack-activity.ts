@@ -49,6 +49,15 @@ export function activity(request: Request, identity: Identity): Event | undefine
   };
 }
 
+export function slackChoice(request: Request, identity: Identity, inbox: Inbox) {
+  const event = activity(request, identity);
+  const a = event?.activity;
+  if (request.type !== "interactive" || !a?.actionId.startsWith("once:") ||
+      !/^D[A-Z0-9]+$/.test(a.source) || !a.message) return;
+  const answer = inbox.choose?.(a.source, a.actionId, a.message);
+  if (answer) return { channel: a.source, ts: a.message, text: answer.text + "\n✓ " + answer.label };
+}
+
 export async function handleActivity(request: Request, identity: Identity, inbox: Inbox) {
   const event = activity(request, identity);
   if (event) inbox.receive(event);

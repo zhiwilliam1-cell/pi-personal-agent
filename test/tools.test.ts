@@ -13,6 +13,7 @@ test("the SDK executes messaging and file delivery tools and carries a handoff a
   const registry = createRegistry();
   registry.install(messaging({
     queue: (kind, value) => calls.push([kind, value]),
+    ask: (text, options) => calls.push(["choice", text, options]),
     sendFile: name => calls.push(["file", name]),
     history: () => ["history marker"],
     schedule: (seconds, task) => calls.push([seconds, task]),
@@ -26,6 +27,7 @@ test("the SDK executes messaging and file delivery tools and carries a handoff a
     fauxAssistantMessage([
       fauxToolCall("clock", {}), fauxToolCall("context_status", {}), fauxToolCall("log_query", {}),
       fauxToolCall("react", { emoji: "eyes" }), fauxToolCall("send", { text: "hello" }),
+      fauxToolCall("ask_choice", { text: "when", options: ["now", "later"] }),
       fauxToolCall("send_file", { name: "report.pdf" }),
       fauxToolCall("patrol_schedule", { seconds: 30, task: "check" }),
     ], { stopReason: "toolUse" }),
@@ -37,13 +39,13 @@ test("the SDK executes messaging and file delivery tools and carries a handoff a
   ]);
   const turn = await root.submit({ type: "input", content: "test" }, context);
   const result = await turn.wait(context);
-  assert.equal(results.length, 7);
+  assert.equal(results.length, 8);
   assert.match(results.join(" "), /history marker/);
   const clock = JSON.parse(JSON.parse(results.find(text => text.includes("unixMs"))!)[0].text);
   assert.equal(clock.utc, new Date(clock.unixMs).toISOString());
   assert.equal(clock.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone);
   assert.ok(clock.local);
-  assert.deepEqual(calls.sort(), [[30, "check"], ["file", "report.pdf"], ["react", "eyes"], ["send", "hello"]]);
+  assert.deepEqual(calls.sort(), [[30, "check"], ["choice", "when", ["now", "later"]], ["file", "report.pdf"], ["react", "eyes"], ["send", "hello"]]);
   assert.match(JSON.stringify((await root.context(context)).messages), /handoff marker/);
   assert.equal(result.status, "unanswered");
   assert.equal(result.reason, "reset");
