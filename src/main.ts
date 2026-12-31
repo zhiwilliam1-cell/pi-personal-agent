@@ -10,7 +10,7 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--page publish|list|share|unshare|revoke|secret|cancel-secret] [--routine add|list|remove|look 或 --wake] [--mcp add|remove|list|login|logout] [--skills [--id 技能名]] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --telegram | --discord | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--page publish|list|share|unshare|revoke|secret|cancel-secret] [--routine add|list|remove|look 或 --wake] [--mcp add|remove|list|login|logout] [--skills [--id 技能名]] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --telegram | --discord | --events | --serve | --chat [--browser|--link|--links|--unlink 编号] | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const args = process.argv.slice(2);
@@ -70,6 +70,10 @@ async function main() {
       "check-bot": { type: "boolean" },
       serve: { type: "boolean" },
       chat: { type: "boolean" },
+      browser: { type: "boolean" },
+      link: { type: "boolean" },
+      links: { type: "boolean" },
+      unlink: { type: "string" },
       replies: { type: "boolean" },
       interactive: { type: "boolean" },
       events: { type: "boolean" },
@@ -86,6 +90,9 @@ async function main() {
   const message = positionals.join(" ").trim();
   const base = resolve(values["data-dir"] ?? join(homedir(), ".personal-agent"));
   const modes = [values.interactive, values.slack, values.telegram, values.discord, values.events, values.serve, values.chat, values.replies].filter(Boolean);
+  const browserFlags = [values.browser, values.link, values.links, values.unlink !== undefined].filter(Boolean);
+  if (browserFlags.length && (!values.chat || browserFlags.length !== 1 || values.unlink?.trim() === "" ||
+      message || values.id !== undefined)) throw Error(usage);
   if (values["data-dir"]?.trim() === "") throw Error(usage);
   const directory = values.bot === undefined ? base : botDirectory(base, values.bot);
   const controls = [values.activity, values.status, values.stop, values.init, values["check-bot"]].filter(Boolean);
@@ -160,6 +167,10 @@ async function main() {
   if (values.chat || values.replies || values.serve) {
     if (!values.bot || modes.length !== 1 || (!values.chat && (message || values.id !== undefined)) ||
         (values.id !== undefined && (!message || !values.id.trim()))) throw Error(usage);
+    if (browserFlags.length) {
+      const { browserCommand } = await import("./browser-chat.ts");
+      return browserCommand(directory,values.demo,values);
+    }
     const { chat, replies, serve } = await import("./local.ts");
     if (values.chat) return chat(directory, values.demo, message, values.id?.trim());
     if (values.replies) return console.log(JSON.stringify(replies(directory, values.demo), null, 2));
