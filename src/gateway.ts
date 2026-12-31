@@ -1,3 +1,4 @@
+import { choices, type Ask } from "./choices.ts";
 import { uploads, discardUploads } from "./uploads.ts";
 import { manage, scheduler } from "./routines.ts";
 import { mcpPool } from "./mcp.ts";
@@ -17,6 +18,7 @@ import type { Actions } from "./tools.ts";
 export type { Deliver, Event } from "./channel.ts";
 type Options = BotOptions & {
   deliver: Deliver;
+  ask?: Ask;
   fetchFile?: FetchFile;
   uploadFile?: UploadFile;
   remote?: Remote;
@@ -144,7 +146,9 @@ export function gateway(options: Options) {
   const clock = pool ? scheduler(db, options.profile!().workspace) : undefined;
   const outbound = options.profile && options.uploadFile && (remote || slack)
     ? uploads(db, options.profile, options.uploadFile) : undefined;
+  const questions = options.profile && options.ask && (remote || slack) ? choices(db) : undefined;
   const actions: Actions = {
+    ask: questions ? (text, labels) => questions.queue(current, text, labels) : undefined,
     sendFile: outbound ? name => outbound.queue(current, name) : undefined,
     routine: clock ? input => {
       if (current.reason !== "direct") throw Error("仅限私人直接对话");
@@ -221,6 +225,18 @@ export function gateway(options: Options) {
       if (String(row.kind).startsWith("file:")) {
         if (outbound && value instanceof Uint8Array) await outbound.deliver(event, String(row.kind), value);
         else discardUploads(db, event.id);
+        continue;
+      }
+      if (String(row.kind).startsWith("choice:")) {
+        if (!questions || !options.ask || event.channel === "local" || event.reason !== "direct") {
+          delivery.run("cancelled", event.id, row.kind);
+          continue;
+        }
+        delivery.run("unknown", event.id, row.kind);
+        try {
+          await options.ask(event, JSON.parse(String(value)));
+          delivery.run("sent", event.id, row.kind);
+        } catch { console.error("按钮消息发送结果未知，已停止自动重发", event.id); }
         continue;
       }
       const kind = row.kind as "send" | "react";
@@ -300,7 +316,7 @@ export function gateway(options: Options) {
     return worker ??= work().finally(() => { worker = undefined; });
   }
   return {
-    receive, withdraw, drain,
+    receive, withdraw, drain, choose: questions?.choose,
     localReply(id: string, text: string) {
       const row = db.prepare(`SELECT i.state, json_extract(i.event,'$.text') AS text, o.value FROM inbox i
         LEFT JOIN outbox o ON i.id=o.id AND o.kind='send'

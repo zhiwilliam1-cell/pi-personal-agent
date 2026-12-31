@@ -52,13 +52,20 @@ export async function connectTelegram(token: string, owner: string, signal: Abor
       !/^[\w]{1,64}$/.test(me.username ?? "")) throw Error("Telegram 身份无效");
   const account = { platform: "telegram" as const, bot: String(me.id), username: String(me.username), owner };
   const channel: Channel = {
+    async ask(event, question) {
+      if (event.channel !== "telegram:" + owner || event.reason !== "direct") throw Error("Telegram 私聊目标无效");
+      await call("sendMessage", {
+        chat_id: owner, text: question.text, message_thread_id: event.thread ? Number(event.thread) : undefined,
+        reply_markup: { inline_keyboard: question.buttons.map(b => [{ text: b.label, callback_data: b.id }]) },
+      });
+    },
     async listen(inbox) {
       let offset: number | undefined;
       let backoff = 1000;
       while (!signal.aborted) {
         let updates: Update[];
         try {
-          updates = await call("getUpdates", { offset, timeout: 25, allowed_updates: ["message", "message_reaction"] });
+          updates = await call("getUpdates", { offset, timeout: 25, allowed_updates: ["message", "message_reaction", "callback_query"] });
           if (!Array.isArray(updates)) throw new Failure(503);
           backoff = 1000;
         } catch (error) {
@@ -73,6 +80,19 @@ export async function connectTelegram(token: string, owner: string, signal: Abor
         for (const update of updates) {
           if (signal.aborted) return;
           if (!Number.isSafeInteger(update.update_id)) throw Error("Telegram 更新编号无效");
+          const query = update.callback_query;
+          if (query) {
+            const msg = query.message;
+            const answer = String(query.from.id) === owner && msg?.chat.type === "private" &&
+              String(msg.chat.id) === owner && String(msg.from?.id) === account.bot && query.data
+              ? inbox.choose?.("telegram:" + owner, query.data, String(msg.message_id)) : undefined;
+            void call("answerCallbackQuery", { callback_query_id: query.id,
+              text: answer ? "已选择 " + answer.label : "此按钮不可用" }).catch(() => {});
+            if (answer && msg) void call("editMessageText", {
+              chat_id: owner, message_id: msg.message_id, text: answer.text + "\n✓ " + answer.label,
+              reply_markup: { inline_keyboard: [] },
+            }).catch(() => console.error("Telegram 按钮更新失败"));
+          }
           const event = fromTelegram(update, account);
           if (event) inbox.receive(event);
           // A higher offset is sent only after the synchronous durable insert.

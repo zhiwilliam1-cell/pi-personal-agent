@@ -66,6 +66,17 @@ export function discordChannel(client: Client, rest: Rest, directory: string, ac
       if (!d.guild_id && source && !source.isDMBased()) d.guild_id = source.guildId;
       if (t === "MESSAGE_CREATE" && snowflake(d.channel_id) && d.author?.id === account.owner)
         recovery!.remember({ id: d.channel_id, type: d.guild_id ? source?.type ?? 0 : 1 });
+      const key = d.data?.custom_id;
+      if (t === "INTERACTION_CREATE" && d.type === 3 && key?.startsWith("once:")) {
+        if (!snowflake(d.id) || !d.token || !/^[\w.-]+$/.test(d.token)) return;
+        const answer = !d.guild_id && d.user?.id === account.owner && d.message?.author?.id === account.bot
+          ? inbox.choose?.("discord:" + d.channel_id, key, d.message.id) : undefined;
+        void rest("POST", `/interactions/${d.id}/${d.token}/callback`, answer ? {
+          type: 7, data: { content: answer.text + "\n✓ " + answer.label, components: [], allowed_mentions: { parse: [] } },
+        } : { type: 4, data: { content: "此按钮不可用", flags: 64 } })
+          .catch(() => console.error("Discord 按钮更新失败"));
+        return;
+      }
       const acknowledge = storePacket(packet, account, inbox, session);
       if (acknowledge && d.token && /^[\w.-]+$/.test(d.token)) {
         void rest("POST", `/interactions/${d.id}/${d.token}/callback`, {
@@ -75,6 +86,17 @@ export function discordChannel(client: Client, rest: Rest, directory: string, ac
     });
   }
   return {
+    async ask(event, question) {
+      const id = /^discord:([1-9]\d{0,19})$/.exec(event.channel)?.[1];
+      if (!id || event.reason !== "direct") throw Error("Discord 私聊目标无效");
+      await rest("POST", `/channels/${id}/messages`, {
+        content: question.text, allowed_mentions: { parse: [] },
+        nonce: createHash("sha256").update(question.buttons[0].id).digest("hex").slice(0, 24), enforce_nonce: true,
+        components: [{ type: 1, components: question.buttons.map(b => ({
+          type: 2, style: 2, label: b.label, custom_id: b.id,
+        })) }],
+      });
+    },
     deliver: discordDelivery(rest), fetchFile: discordDownload(rest), uploadFile: discordUpload(rest),
     async start(inbox) {
       signal.throwIfAborted();

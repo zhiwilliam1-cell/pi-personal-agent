@@ -12,6 +12,7 @@ type Message = {
   migrate_to_chat_id?: number; migrate_from_chat_id?: number;
 };
 export type Update = {
+  callback_query?: { id: string; from: User; data?: string; message?: Message };
   update_id: number; message?: Message;
   message_reaction?: { chat: Chat; user?: User; message_id: number; new_reaction: { emoji?: string }[] };
 };
