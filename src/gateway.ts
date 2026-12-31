@@ -1,3 +1,4 @@
+import { pagePort, pageStore } from "./pages.ts";
 import { choices, type Ask } from "./choices.ts";
 import { uploads, discardUploads } from "./uploads.ts";
 import { manage, scheduler } from "./routines.ts";
@@ -32,6 +33,7 @@ const mainScope = threadScope("local", "");
 
 // One ordered worker per data directory. Persist before acknowledging a channel event.
 export function gateway(options: Options) {
+  const port = options.profile && !options.singleId ? pagePort() : undefined;
   compactionSettings(); // Reject invalid settings before accepting any events.
   mkdirSync(options.directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(options.directory, "gateway.sqlite"));
@@ -63,7 +65,7 @@ export function gateway(options: Options) {
     if (remote) bindRemote(db, remote);
     if (options.slack && options.profile) bindSlack(db, dirname(options.directory), options.slack);
     if (db.prepare(`SELECT 1 FROM inbox WHERE state='running'
-      AND NOT routable(json_extract(event,'$.channel')) AND json_extract(event,'$.reason') IN ('direct','task')`).get())
+      AND NOT routable(json_extract(event,'$.channel')) AND json_extract(event,'$.reason') IN ('direct','task','page')`).get())
       throw Error("请先恢复原消息渠道以完成中断的私聊");
   } catch (error) {
     db.close();
@@ -147,7 +149,9 @@ export function gateway(options: Options) {
   const outbound = options.profile && options.uploadFile && (remote || slack)
     ? uploads(db, options.profile, options.uploadFile) : undefined;
   const questions = options.profile && options.ask && (remote || slack) ? choices(db) : undefined;
+  const pages = port ? pageStore(db, port) : undefined;
   const actions: Actions = {
+    page: pages ? (input, call) => pages.manage(current, input, JSON.stringify([current.id,call])) : undefined,
     ask: questions ? (text, labels) => questions.queue(current, text, labels) : undefined,
     sendFile: outbound ? name => outbound.queue(current, name) : undefined,
     routine: clock ? input => {
@@ -169,6 +173,7 @@ export function gateway(options: Options) {
       channel: current.channel, thread: current.thread, reason: current.reason,
     }),
     memorySource: () => current.reason === "direct" ? current.id : undefined,
+    allowReset: () => current.reason !== "page",
     allowFiles: () => current.reason === "direct",
     queue(kind, value) {
       if (!value.trim() || (current.channel !== "local" && value.length > maxText)) throw Error("Invalid message length");
@@ -179,11 +184,11 @@ export function gateway(options: Options) {
     },
     history() {
       return db.prepare(`SELECT json_extract(event,'$.text') AS text, due FROM inbox
-        WHERE scope=? AND due<=? AND (? OR json_extract(event,'$.reason') NOT IN ('direct','task'))
+        WHERE scope=? AND due<=? AND (? OR json_extract(event,'$.reason') NOT IN ('direct','task','page'))
         ORDER BY due DESC,rowid DESC LIMIT 20`).all(activeScope, Date.now(), Number(!options.profile || current.reason === "direct"));
     },
     schedule(seconds, task) {
-      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 2592000 || !task.trim() || (current.reason === "patrol" || current.reason === "task"))
+      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 2592000 || !task.trim() || (current.reason === "page" || current.reason === "patrol" || current.reason === "task"))
         throw Error("Invalid or recursive patrol");
       receive({ ...current, files: undefined, activity: undefined, id: "patrol:" + current.id, ts: "", reason: "patrol", text: "Scheduled check: " + task },
         Date.now() + seconds * 1000);
@@ -209,7 +214,7 @@ export function gateway(options: Options) {
       // A private transcript must never be replayed to a group or scheduled check.
       if (!db.prepare("UPDATE inbox SET state='running' WHERE id=? AND state=?").run(event.id, status).changes) return;
       if (!options.profile) await bot.prepare(scope);
-      else if (event.reason === "direct" || event.reason === "task") await bot.prepare(mainScope);
+      else if (event.reason === "direct" || event.reason === "task" || event.reason === "page") await bot.prepare(mainScope);
       else await bot.prepare(scope + "-public", event.channel === "local" ? options.directory : groupBase);
       if (event.reason === "patrol") {
         // A late explicit check counts at execution time, not its original due time.
@@ -316,7 +321,7 @@ export function gateway(options: Options) {
     return worker ??= work().finally(() => { worker = undefined; });
   }
   return {
-    receive, withdraw, drain, choose: questions?.choose,
+    startPages: pages?.start, receive, withdraw, drain, choose: questions?.choose,
     localReply(id: string, text: string) {
       const row = db.prepare(`SELECT i.state, json_extract(i.event,'$.text') AS text, o.value FROM inbox i
         LEFT JOIN outbox o ON i.id=o.id AND o.kind='send'
@@ -328,6 +333,7 @@ export function gateway(options: Options) {
     close() {
       return closing ??= (async () => {
         try {
+          await pages?.close();
           clock?.close();
           await worker;
           await media.close();

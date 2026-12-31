@@ -7,7 +7,7 @@ export interface Event {
   thread: string;
   ts: string;
   text: string;
-  reason: "direct" | "mention" | "ambient" | "patrol" | "activity" | "command" | "task";
+  reason: "direct" | "page" | "mention" | "ambient" | "patrol" | "activity" | "command" | "task";
   activity?: { source: string; label: string; actionId: string; message: string; kind: "command" | "interaction" };
 }
 
