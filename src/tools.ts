@@ -37,10 +37,21 @@ export function messaging(actions: Actions, root: () => Conversation, model?: Mo
       "Schedule a check or reset context only on explicit request. On a scheduled check report only useful findings.")],
     tools: [
       ...(actions.page ? [defineTool({
+        name: "secret_link", replay: "safe",
+        description: "On explicit owner request only, issue a one-hour single-use localhost link for saving a new API key on this computer, or cancel the pending link. Use action create or cancel. Pass only the uppercase key NAME, never its value. Send the link privately. Never ask for keys in chat or in ordinary forms.",
+        parameters: obj({ name: str(), action: str() }),
+        execute: async ({ name, action }, api) => {
+          if (!["create","cancel"].includes(action)) throw Error("Use create or cancel");
+          return result(JSON.stringify(await actions.page!({ name, action: action === "create" ? "secret" : "cancel-secret" },String(api.taskId))));
+        },
+      }), defineTool({
         name: "page", replay: "safe",
         description: "Publish a localhost HTML page for the owner on this machine. action publish takes name and html. Use HTML forms with named fields and submit buttons. Inline CSS works, no external resources or scripts. One submission per version. Never collect secrets. Send the returned URL with send. Only on explicit owner request use share by name to make this version reachable externally. Anyone with the link can submit. Warn when the address is temporary. Use unshare to remove external access, list or revoke by name.",
         parameters: obj({ action: str(), name: opt(str()), html: opt(str()) }),
-        execute: async (input, api) => result(JSON.stringify(await actions.page!(input,String(api.taskId)))),
+        execute: async (input, api) => {
+          if (!["list","publish","share","unshare","revoke"].includes(input.action)) throw Error("页面操作无效");
+          return result(JSON.stringify(await actions.page!(input,String(api.taskId))));
+        },
       })] : []),
       ...(actions.ask ? [defineTool({
         name: "ask_choice", replay: "safe",
