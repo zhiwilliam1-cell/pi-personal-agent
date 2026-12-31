@@ -1,3 +1,4 @@
+import { sharing, sharingConfig } from "./page-sharing.ts";
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -20,13 +21,14 @@ export function pagePort(value = process.env.PI_PAGE_PORT) {
   return Number(value);
 }
 
-export function pageStore(db: DatabaseSync, port: number, now = Date.now) {
+export function pageStore(db: DatabaseSync, port: number, now = Date.now, config = sharingConfig(port)) {
   const host = "127.0.0.1:" + port;
   const origin = "http://" + host;
   db.exec(`CREATE TABLE IF NOT EXISTS pages(
     scope TEXT, name TEXT, token TEXT UNIQUE, version TEXT, channel TEXT, thread TEXT,
     html TEXT, touched INTEGER, submitted INTEGER DEFAULT 0, request TEXT, PRIMARY KEY(scope,name)
   )`);
+  const links = sharing(db, config);
   const cleanup = () => db.prepare("DELETE FROM pages WHERE touched<=?").run(now() - lifetime);
   cleanup();
   function atomic<T>(fn: () => T) {
@@ -47,14 +49,31 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now) {
       const old = db.prepare("SELECT token,version,request FROM pages WHERE scope=? AND name=?").get(scope, name);
       const token = String(old?.token ?? fresh());
       const version = old?.request === request ? String(old.version) : fresh();
+      if (old && old.request !== request) links.revoke(String(old.version));
       if (old?.request !== request)
         db.prepare("INSERT OR REPLACE INTO pages VALUES(?,?,?,?,?,?,?,?,0,?)")
           .run(scope, name, token, version, event.channel, event.thread, html, now(), request);
       return { url: origin + "/p/" + token + "/", version };
     });
   }
-  function submit(token: string, version: string, fields: string[][]) {
+  function action(event: Origin, input: PageInput, request?: string) {
+    if (input.action !== "share" && input.action !== "unshare") return manage(event,input,request);
+    if (event.reason !== "direct" || !input.name) throw Error("请在原私聊中指定页面");
+    const page = db.prepare("SELECT version FROM pages WHERE scope=? AND name=? AND touched>?")
+      .get(threadScope(event.channel,event.thread),input.name,now()-lifetime);
+    if (!page) throw Error("页面不存在或已过期");
+    const version = String(page.version);
+    return input.action === "share" ? links.share(version) : { removed: links.revoke(version) };
+  }
+  function resolveToken(key: string, shared: boolean) {
+    if (!shared) return key;
+    return db.prepare(`SELECT p.token FROM page_shares s JOIN pages p ON p.version=s.version
+      WHERE s.token=? AND s.origin=? AND s.mode=?`).get(key, links.origin() || "-", config?.address ?? "-")?.token;
+  }
+  function submit(key: string, version: string, fields: string[][], shared: boolean) {
     return atomic(() => {
+      const token = resolveToken(key, shared);
+      if (!token) return 410;
       const row = db.prepare("SELECT * FROM pages WHERE token=? AND touched>?").get(token, now()-lifetime);
       if (!row) return 410;
       if (row.version !== version) return 409;
@@ -67,26 +86,33 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now) {
       return 201;
     });
   }
-  async function handle(req: IncomingMessage, res: ServerResponse) {
+  async function handle(req: IncomingMessage, res: ServerResponse, shared = false) {
     function reply(status: number, body = "") { res.writeHead(status); res.end(body); }
     res.setHeader("Cache-Control","no-store");
     res.setHeader("Referrer-Policy","no-referrer");
     res.setHeader("X-Content-Type-Options","nosniff");
-    const route = /^\/p\/([\w-]{32})\/(submit)?$/.exec(req.url ?? "");
-    if (req.headers.host !== host || !route) return reply(404);
-    const token = route[1];
+    const route = (shared ? /^\/shared\/([\w-]{32})\/(submit)?$/ : /^\/p\/([\w-]{32})\/(submit)?$/).exec(req.url ?? "");
+    const expected = shared ? links.origin() : origin;
+    if (!route || !expected || (req.headers.host !== new URL(expected).host &&
+        !(shared && req.headers.host === "127.0.0.1:" + config?.port))) return reply(404);
     if (!route[2] && req.method === "GET") {
-      const page = db.prepare("UPDATE pages SET touched=? WHERE token=? AND touched>? RETURNING html,version,submitted")
-        .get(now(), token, now()-lifetime);
+      // Publication can rotate a share from a separate CLI process. Resolve
+      // and read within one transaction so an old link cannot fetch new HTML.
+      const page = atomic(() => {
+        const token = resolveToken(route[1], shared);
+        if (!token) return;
+        return db.prepare("UPDATE pages SET touched=? WHERE token=? AND touched>? RETURNING html,version,submitted")
+          .get(now(), token, now()-lifetime);
+      });
       if (!page) return reply(410);
       const nonce = fresh();
       res.setHeader("Content-Type","text/html; charset=utf-8");
       res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'nonce-" + nonce +
         "'; style-src 'unsafe-inline'; img-src data:; frame-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
-      return reply(200, pageView(String(page.html), String(page.version), nonce, !!page.submitted));
+      return reply(200, pageView(String(page.html), String(page.version), nonce, !!page.submitted, shared));
     }
     if (!route[2] || req.method !== "POST") return reply(405);
-    if (req.headers.origin !== origin || req.headers["content-type"] !== "application/json") return reply(403);
+    if (req.headers.origin !== expected || req.headers["content-type"] !== "application/json") return reply(403);
     let size = 0;
     const parts: Buffer[] = [];
     for await (const part of req) {
@@ -99,37 +125,43 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now) {
     if (typeof body?.version !== "string" || !Array.isArray(body.fields) || !body.fields.length || body.fields.length > 64 ||
         !body.fields.every((pair: unknown) => Array.isArray(pair) && pair.length === 2 &&
           typeof pair[0] === "string" && pair[0].length > 0 && pair[0].length <= 120 && typeof pair[1] === "string")) return reply(400);
-    reply(submit(token, body.version, body.fields));
+    reply(submit(route[1], body.version, body.fields, shared));
   }
-  const server = createServer((req,res) => {
-    void handle(req,res).catch(() => { res.writeHead(500); res.end(); });
-  });
+  const servers = [false, ...(config ? [true] : [])].map(shared => createServer((req,res) => {
+    void handle(req,res,shared).catch(() => { res.writeHead(500); res.end(); });
+  }));
   let timer: NodeJS.Timeout | undefined;
   return {
-    manage, handle,
+    manage, action, handle,
     async start() {
-      await new Promise<void>((resolve,reject) => {
-        server.once("error", reject);
-        server.listen(port, "127.0.0.1", resolve);
-      });
+      for (const [index,server] of servers.entries()) {
+        await new Promise<void>((resolve,reject) => {
+          server.once("error", reject);
+          server.listen(index ? config!.port : port, "127.0.0.1", resolve);
+        });
+      }
+      links.start();
       timer = setInterval(() => {
         try { cleanup(); } catch { console.error("过期页面清理失败"); }
       }, 3600000);
     },
     async close() {
       clearInterval(timer);
-      if (!server.listening) return;
-      await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+      await Promise.all(servers.map(async server => {
+        if (!server.listening) return;
+        await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+      }));
+      await links.close();
     },
   };
 }
 
-export function pageCommand(root: string, demo: boolean, args: string[]) {
+export async function pageCommand(root: string, demo: boolean, args: string[]) {
   const port = pagePort();
   if (!port) throw Error("请先设置 PI_PAGE_PORT");
   const [action,name,path] = args;
-  if (!(action === "publish" && args.length === 3 || action === "list" && args.length === 1 || action === "revoke" && args.length === 2))
-    throw Error("使用 --page publish 名称 文件、list 或 revoke 名称");
+  if (!(action === "publish" && args.length === 3 || action === "list" && args.length === 1 || ["share","unshare","revoke"].includes(action) && args.length === 2))
+    throw Error("使用 --page publish 名称 文件、list 或 share、unshare、revoke 名称");
   const directory = mailbox(root, demo);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(directory,"gateway.sqlite"));
@@ -137,6 +169,6 @@ export function pageCommand(root: string, demo: boolean, args: string[]) {
     db.exec("PRAGMA busy_timeout=3000");
     setupMailbox(db);
     if (path && (!lstatSync(path).isFile() || lstatSync(path).size > 524288)) throw Error("HTML 文件无效");
-    return pageStore(db,port).manage(local,{ action,name,html: path ? readFileSync(path,"utf8") : undefined });
+    return await pageStore(db,port).action(local,{ action,name,html: path ? readFileSync(path,"utf8") : undefined });
   } finally { db.close(); }
 }

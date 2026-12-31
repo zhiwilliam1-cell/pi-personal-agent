@@ -38,9 +38,9 @@ export function messaging(actions: Actions, root: () => Conversation, model?: Mo
     tools: [
       ...(actions.page ? [defineTool({
         name: "page", replay: "safe",
-        description: "Publish a localhost HTML page for the owner on this machine. action publish takes name and html. Use HTML forms with named fields and submit buttons. Inline CSS works, no external resources or scripts. One submission per version. Never collect secrets. Send the returned URL with send. Other actions: list, revoke by name.",
+        description: "Publish a localhost HTML page for the owner on this machine. action publish takes name and html. Use HTML forms with named fields and submit buttons. Inline CSS works, no external resources or scripts. One submission per version. Never collect secrets. Send the returned URL with send. Only on explicit owner request use share by name to make this version reachable externally. Anyone with the link can submit. Warn when the address is temporary. Use unshare to remove external access, list or revoke by name.",
         parameters: obj({ action: str(), name: opt(str()), html: opt(str()) }),
-        execute: async (input, api) => result(JSON.stringify(actions.page!(input,String(api.taskId)))),
+        execute: async (input, api) => result(JSON.stringify(await actions.page!(input,String(api.taskId)))),
       })] : []),
       ...(actions.ask ? [defineTool({
         name: "ask_choice", replay: "safe",
