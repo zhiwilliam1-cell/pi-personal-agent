@@ -29,6 +29,7 @@ test("the SDK executes messaging and file delivery tools and carries a handoff a
       fauxToolCall("clock", {}), fauxToolCall("context_status", {}), fauxToolCall("log_query", {}),
       fauxToolCall("react", { emoji: "eyes" }), fauxToolCall("send", { text: "hello" }),
       fauxToolCall("page", { action: "list" }),
+      fauxToolCall("secret_link", { action: "create", name: "DEMO_KEY" }),
       fauxToolCall("ask_choice", { text: "when", options: ["now", "later"] }),
       fauxToolCall("send_file", { name: "report.pdf" }),
       fauxToolCall("patrol_schedule", { seconds: 30, task: "check" }),
@@ -41,13 +42,13 @@ test("the SDK executes messaging and file delivery tools and carries a handoff a
   ]);
   const turn = await root.submit({ type: "input", content: "test" }, context);
   const result = await turn.wait(context);
-  assert.equal(results.length, 9);
+  assert.equal(results.length, 10);
   assert.match(results.join(" "), /history marker/);
   const clock = JSON.parse(JSON.parse(results.find(text => text.includes("unixMs"))!)[0].text);
   assert.equal(clock.utc, new Date(clock.unixMs).toISOString());
   assert.equal(clock.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone);
   assert.ok(clock.local);
-  assert.deepEqual(calls.sort(), [[30, "check"], ["choice", "when", ["now", "later"]], ["file", "report.pdf"], ["page", "list"], ["react", "eyes"], ["send", "hello"]]);
+  assert.deepEqual(calls.sort(), [[30, "check"], ["choice", "when", ["now", "later"]], ["file", "report.pdf"], ["page", "list"], ["page", "secret"], ["react", "eyes"], ["send", "hello"]]);
   assert.match(JSON.stringify((await root.context(context)).messages), /handoff marker/);
   assert.equal(result.status, "unanswered");
   assert.equal(result.reason, "reset");

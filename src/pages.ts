@@ -1,8 +1,9 @@
+import { secretPages } from "./secret-page.ts";
 import { sharing, sharingConfig } from "./page-sharing.ts";
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import type { Event } from "./channel.ts";
 import { enqueue, setupMailbox, threadScope } from "./mailbox.ts";
@@ -29,6 +30,8 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now, config
     html TEXT, touched INTEGER, submitted INTEGER DEFAULT 0, request TEXT, PRIMARY KEY(scope,name)
   )`);
   const links = sharing(db, config);
+  const file = db.location();
+  const secrets = file ? secretPages(db,dirname(file),origin,now) : undefined;
   const cleanup = () => db.prepare("DELETE FROM pages WHERE touched<=?").run(now() - lifetime);
   cleanup();
   function atomic<T>(fn: () => T) {
@@ -57,6 +60,10 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now, config
     });
   }
   function action(event: Origin, input: PageInput, request?: string) {
+    if (input.action === "secret" || input.action === "cancel-secret") {
+      if (!secrets || !input.name || input.html !== undefined) throw Error("只需提供密钥名称");
+      return input.action === "secret" ? secrets.create(event,input.name,request) : secrets.cancel(event,input.name);
+    }
     if (input.action !== "share" && input.action !== "unshare") return manage(event,input,request);
     if (event.reason !== "direct" || !input.name) throw Error("请在原私聊中指定页面");
     const page = db.prepare("SELECT version FROM pages WHERE scope=? AND name=? AND touched>?")
@@ -91,6 +98,8 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now, config
     res.setHeader("Cache-Control","no-store");
     res.setHeader("Referrer-Policy","no-referrer");
     res.setHeader("X-Content-Type-Options","nosniff");
+    const secret = !shared && req.headers.host === host && /^\/s\/([\w-]{32})$/.exec(req.url ?? "");
+    if (secret && secrets) return secrets.handle(secret[1],req,res);
     const route = (shared ? /^\/shared\/([\w-]{32})\/(submit)?$/ : /^\/p\/([\w-]{32})\/(submit)?$/).exec(req.url ?? "");
     const expected = shared ? links.origin() : origin;
     if (!route || !expected || (req.headers.host !== new URL(expected).host &&
@@ -134,6 +143,7 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now, config
   return {
     manage, action, handle,
     async start() {
+      secrets?.recover();
       for (const [index,server] of servers.entries()) {
         await new Promise<void>((resolve,reject) => {
           server.once("error", reject);
@@ -142,7 +152,7 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now, config
       }
       links.start();
       timer = setInterval(() => {
-        try { cleanup(); } catch { console.error("过期页面清理失败"); }
+        try { cleanup(); secrets?.recover(); } catch { console.error("过期页面清理失败"); }
       }, 3600000);
     },
     async close() {
@@ -160,8 +170,8 @@ export async function pageCommand(root: string, demo: boolean, args: string[]) {
   const port = pagePort();
   if (!port) throw Error("请先设置 PI_PAGE_PORT");
   const [action,name,path] = args;
-  if (!(action === "publish" && args.length === 3 || action === "list" && args.length === 1 || ["share","unshare","revoke"].includes(action) && args.length === 2))
-    throw Error("使用 --page publish 名称 文件、list 或 share、unshare、revoke 名称");
+  if (!(action === "publish" && args.length === 3 || action === "list" && args.length === 1 || ["share","unshare","revoke","secret","cancel-secret"].includes(action) && args.length === 2))
+    throw Error("使用 --page publish 名称 文件、list 或 share、unshare、revoke、secret、cancel-secret 名称");
   const directory = mailbox(root, demo);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(directory,"gateway.sqlite"));
