@@ -48,7 +48,7 @@ addEventListener("message", async e=>{
   }
 });
 `;
-export function pageView(html: string, version: string, nonce: string, done: boolean) {
+export function pageView(html: string, version: string, nonce: string, done: boolean, shared = false) {
   const inner = '<!doctype html><meta charset="utf-8"><style>' + kit + '</style><script nonce="' + nonce +
     '">' + bridge + '</script>' + html;
   const escaped = inner.replaceAll("&","&amp;").replaceAll('"',"&quot;").replaceAll("<","&lt;").replaceAll(">","&gt;");
@@ -57,7 +57,7 @@ export function pageView(html: string, version: string, nonce: string, done: boo
 body{margin:0;height:100dvh;display:grid;grid-template-rows:auto 1fr auto;font:14px system-ui;color:#154739;background:#fff}
 header,output{display:flex;justify-content:space-between;gap:12px;padding:15px 5vw;border-bottom:1px solid #dae4dd}
 header span{color:#567469}iframe{border:none;width:100%;height:100%}output{border-top:1px solid #dae4dd}
-</style><body data-version="${version}" data-done="${done}"><header><b>Pi Personal Agent</b><span>本机页面 · ${version.slice(0,8)}</span></header>
+</style><body data-version="${version}" data-done="${done}"><header><b>Pi Personal Agent</b><span>${shared ? "分享页面" : "本机页面"} · ${version.slice(0,8)}</span></header>
 <iframe title="助手页面" sandbox="allow-scripts allow-forms" srcdoc="${escaped}"></iframe>
 <output role="status">${done ? "已提交过，无需重复操作" : "表单内容会发回原对话，请勿填写密码或密钥。"}</output>
 <script nonce="${nonce}">${parentScript}</script></body></html>`;

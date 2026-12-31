@@ -151,7 +151,7 @@ export function gateway(options: Options) {
   const questions = options.profile && options.ask && (remote || slack) ? choices(db) : undefined;
   const pages = port ? pageStore(db, port) : undefined;
   const actions: Actions = {
-    page: pages ? (input, call) => pages.manage(current, input, JSON.stringify([current.id,call])) : undefined,
+    page: pages ? (input, call) => pages.action(current, input, JSON.stringify([current.id,call])) : undefined,
     ask: questions ? (text, labels) => questions.queue(current, text, labels) : undefined,
     sendFile: outbound ? name => outbound.queue(current, name) : undefined,
     routine: clock ? input => {

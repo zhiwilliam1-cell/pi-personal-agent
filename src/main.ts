@@ -10,7 +10,7 @@ import { botDirectory, initBot, watchProfile } from "./profile.ts";
 import { inspectBot, managed } from "./control.ts";
 import { ask } from "./agent.ts";
 
-const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--page publish|list|revoke] [--routine add|list|remove|look 或 --wake] [--mcp add|remove|list|login|logout] [--skills [--id 技能名]] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --telegram | --discord | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
+const usage = '用法：npm start -- [--models [--provider 名称 [--refresh]]] [--bot 编号] [--page publish|list|share|unshare|revoke] [--routine add|list|remove|look 或 --wake] [--mcp add|remove|list|login|logout] [--skills [--id 技能名]] [--tasks [--id 任务编号]] [--memory list|get|save|forget|rebuild [--expires YYYY-MM-DD]] [--service preview|install|status|start|stop|uninstall] [--model 模型] [--judge main|off|模型] [--init | --check-bot | --status | --stop | --activity] [--demo] [--interactive | --slack | --telegram | --discord | --events | --serve | --chat | --replies] [--data-dir 目录] [--id 请求编号] "消息"';
 
 async function main() {
   const args = process.argv.slice(2);
@@ -24,7 +24,7 @@ async function main() {
     if (!lstatSync(join(directory, "bot.json"), { throwIfNoEntry: false })?.isFile()) throw Error("找不到助手");
     if (args[mode] === "--page") {
       const { pageCommand } = await import("./pages.ts");
-      return console.log(JSON.stringify(pageCommand(directory, values.demo, args.slice(mode+1)), null, 2));
+      return console.log(JSON.stringify(await pageCommand(directory, values.demo, args.slice(mode+1)), null, 2));
     }
     if (args.includes("--model")) await openCatalog();
     const { scheduleCommand } = await import("./schedule-cli.ts");

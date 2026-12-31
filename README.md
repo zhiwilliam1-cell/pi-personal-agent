@@ -468,3 +468,29 @@ node src/main.ts --bot work --demo --page revoke weekly
 - 提交 HTML 文件或片段，最大 512 KiB。可以用内联 CSS、表格、SVG 和普通 HTML 表单。页面内容在隔离框架中显示，禁止自定义脚本和外部资源。表单字段和提交按钮需有 `name`，只支持文本值，最多 64 项，整个提交请求最多 16 KiB。
 - 同名发布保留链接并更新版本。每个版本只接受一次提交，旧页面需要刷新。撤销或连续 30 天未访问后链接失效。重启后沿用原端口即可恢复访问。
 - 持有链接且能访问该端口的人可以读取页面并提交。页面内容保存在本机，提交数据会进入原对话并可能交给模型。请勿收集口令、密钥或其他敏感信息。表单输入不能直接调用私聊专用工具或重置对话。
+
+## 跨设备分享指定版本
+
+默认只生成本机页面。需要分享时，在服务和运行页面命令的终端设置相同的端口和地址。下面使用示例域名，实际使用时换成自己的 HTTPS 地址。
+
+```sh
+export PI_PAGE_PORT=8741
+export PI_PAGE_PROXY_PORT=8742
+export PI_PAGE_PUBLIC_URL=https://forms.example.org
+node src/main.ts --bot work --demo --serve
+```
+
+将反向代理的上游指向 `http://127.0.0.1:8742`，保留原始 Host 和 Origin。只转发 `/shared/` 下的路径，避免记录完整的访问链接。不要代理本机页面端口 8741。分享端口默认是本机端口加一，两个端口都只监听回环地址。
+
+在另一个终端设置同样的环境变量后运行以下命令。
+
+```sh
+node src/main.ts --bot work --demo --page publish weekly examples/weekly-review.html
+node src/main.ts --bot work --demo --page share weekly
+node src/main.ts --bot work --demo --page unshare weekly
+```
+
+- `publish` 仍返回本机地址。只有 `share` 才生成单独的访问链接。持有分享链接的人可查看页面并提交表单，无需另行登录。不要使用它处理敏感内容。本机和分享页面共用同一次提交机会。
+- `unshare` 撤销外部链接，保留本机页面。发布新版本会使旧版本的分享失效。固定域名模式下保留分享记录，沿用相同配置和数据目录重启即可继续使用。
+- 临时演示可以把 `PI_PAGE_PUBLIC_URL` 设为 `quick`，在运行服务的机器上预先安装 [cloudflared](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)，或通过 `PI_CLOUDFLARED` 指定可信可执行文件的绝对路径。首个分享请求启动临时隧道，最后一个分享撤销后结束隧道。重启或隧道中断后需要重新分享。流量经过第三方服务，请只在接受此条件时启用。
+- 在原私聊中也可以让助手分享某个页面或关闭分享。页面工具仅允许主人直接对话使用，表单提交无法自行开启分享。
