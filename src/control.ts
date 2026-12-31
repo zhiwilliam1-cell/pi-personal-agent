@@ -1,4 +1,5 @@
 import type { Report } from "./supervisor.ts";
+import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -35,7 +36,14 @@ export function inspectBot(directory: string, stop = false) {
 }
 
 export async function managed(directory: string, mode: string, run: (signal: AbortSignal, report: Report) => Promise<void>) {
-  const lock = lease(directory);
+  // Status probes briefly take the same SQLite writer lock. Keep probes
+  // nonblocking and retry only startup, without weakening mutual exclusion.
+  let lock = lease(directory);
+  for (const delay of [5, 10, 20, 40, 80]) {
+    if (lock) break;
+    await sleep(delay);
+    lock = lease(directory);
+  }
   if (!lock) throw Error("该助手已经在运行，请使用 --status 查看");
   const id = randomUUID();
   const file = join(directory, "run.json");

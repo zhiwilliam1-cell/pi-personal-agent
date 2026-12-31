@@ -24,17 +24,21 @@ test("independent clients share a durable local assistant without duplicating a 
     rmSync(base, { recursive: true, force: true });
   });
   async function start() {
-    const child = spawn(process.execPath, [...args, "--demo", "--serve"], { env, stdio: "ignore" });
+    const child = spawn(process.execPath, [...args, "--demo", "--serve"], { env, stdio: ["ignore", "ignore", "pipe"] });
     children.add(child);
+    let diagnostics = "";
+    child.stderr.setEncoding("utf8").on("data", data => { diagnostics = (diagnostics + data).slice(-1000); });
     const exit = once(child, "exit");
     for (let i = 0; i < 200; i++) {
+      if (child.exitCode !== null || child.signalCode)
+        throw Error("service exited before startup: " + (child.signalCode ?? child.exitCode) + " " + diagnostics);
       if (inspectBot(directory).state === "running") return async () => {
         await run("--stop");
         assert.equal((await exit)[0], 0);
       };
       await sleep(50);
     }
-    throw Error("startup failed");
+    throw Error("startup timed out " + diagnostics);
   }
   await assert.rejects(ask("a", "青山"), /--serve/);
   const stop = await start();

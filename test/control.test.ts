@@ -36,3 +36,25 @@ test("status, duplicate startup, crash recovery and shutdown across processes", 
   assert.equal((await second.exited)[0], 0);
   assert.equal(JSON.parse(run("--status").stdout).state, "stopped");
 });
+
+test("a brief status probe cannot prevent startup, while a real lease still excludes another worker", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { managed } = await import("../src/control.ts");
+  const base = mkdtempSync(join(tmpdir(), "startup-probe-"));
+  const directory = botDirectory(base, "work");
+  initBot(directory, "work");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const probe = new DatabaseSync(join(directory, "run.sqlite"));
+  probe.exec("BEGIN IMMEDIATE");
+  const release = setTimeout(() => probe.close(), 20);
+  t.after(() => { clearTimeout(release); if (probe.isOpen) probe.close(); });
+  let starts = 0;
+  await managed(directory, "serve", async (_, report) => {
+    starts++;
+    report({ state: "running" });
+    assert.equal(inspectBot(directory).state, "running");
+    await assert.rejects(managed(directory, "serve", async () => { starts++; }), /已经在运行/);
+  });
+  assert.equal(starts, 1);
+  assert.equal(inspectBot(directory).state, "stopped");
+});
