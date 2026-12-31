@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Event, Inbox } from "./channel.ts";
+import type { Event, Inbox, Upload, UploadFile } from "./channel.ts";
 import type { Remote } from "./conversation.ts";
 import { maxFile, type FetchFile } from "./attachments.ts";
 
@@ -10,7 +10,7 @@ export type DiscordMessage = {
   attachments?: { id: string; filename: string; size: number; content_type?: string; url: string }[];
   thread?: { id: string };
 };
-export type Rest = (method: "GET" | "POST" | "PUT", path: `/${string}`, body?: object) => Promise<unknown>;
+export type Rest = (method: "GET" | "POST" | "PUT", path: `/${string}`, body?: object, file?: Upload) => Promise<unknown>;
 export const snowflake = (value: unknown): value is string => typeof value === "string" && /^[1-9]\d{0,19}$/.test(value);
 const messageKey = (id: string) => "discord:message:" + id;
 
@@ -88,6 +88,20 @@ export function discordDelivery(rest: Rest) {
       message_reference: !event.thread && snowflake(event.ts) ?
         { channel_id: channel, message_id: event.ts, fail_if_not_exists: false } : undefined,
     });
+  };
+}
+
+export function discordUpload(rest: Rest): UploadFile {
+  return async (event, file) => {
+    const id = /^discord:([1-9]\d{0,19})$/.exec(event.channel)?.[1];
+    if (event.reason !== "direct" || !id || event.thread) throw Error("Discord 私聊目标无效");
+    await rest("POST", `/channels/${id}/messages`, {
+      allowed_mentions: { parse: [], replied_user: false },
+      nonce: createHash("sha256").update(JSON.stringify([event.id, file.name])).digest("hex").slice(0, 24),
+      enforce_nonce: true, attachments: [{ id: 0, filename: file.name }],
+      message_reference: snowflake(event.ts) ?
+        { channel_id: id, message_id: event.ts, fail_if_not_exists: false } : undefined,
+    }, file);
   };
 }
 

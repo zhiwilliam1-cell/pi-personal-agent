@@ -1,3 +1,4 @@
+import { uploads, discardUploads } from "./uploads.ts";
 import { manage, scheduler } from "./routines.ts";
 import { mcpPool } from "./mcp.ts";
 import { attachments, type FetchFile } from "./attachments.ts";
@@ -10,13 +11,14 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createBot, type BotOptions } from "./bot.ts";
 import { compactionSettings } from "./compaction.ts";
-import type { Deliver, Event } from "./channel.ts";
+import type { Deliver, Event, UploadFile } from "./channel.ts";
 import type { Actions } from "./tools.ts";
 
 export type { Deliver, Event } from "./channel.ts";
 type Options = BotOptions & {
   deliver: Deliver;
   fetchFile?: FetchFile;
+  uploadFile?: UploadFile;
   remote?: Remote;
   slack?: Identity;
   events?: boolean;
@@ -140,7 +142,10 @@ export function gateway(options: Options) {
     ? taskPool(db, options.demo, options.runChild ?? childRunner(options.directory, options.demo, options.profile, mcp))
     : undefined;
   const clock = pool ? scheduler(db, options.profile!().workspace) : undefined;
+  const outbound = options.profile && options.uploadFile && (remote || slack)
+    ? uploads(db, options.profile, options.uploadFile) : undefined;
   const actions: Actions = {
+    sendFile: outbound ? name => outbound.queue(current, name) : undefined,
     routine: clock ? input => {
       if (current.reason !== "direct") throw Error("仅限私人直接对话");
       return manage(db, input, options.demo, current);
@@ -210,14 +215,21 @@ export function gateway(options: Options) {
       if (answer && actions.localAnswer?.()) actions.queue("send", answer);
       state.run("ready", event.id);
     }
-    for (const row of db.prepare("SELECT kind,value FROM outbox WHERE id=? AND state='queued'").all(event.id)) {
+    for (const row of db.prepare("SELECT kind FROM outbox WHERE id=? AND state='queued' ORDER BY rowid").all(event.id)) {
+      const value = db.prepare("SELECT value FROM outbox WHERE id=? AND kind=? AND state='queued'").get(event.id, row.kind)?.value;
+      if (value == null) continue;
+      if (String(row.kind).startsWith("file:")) {
+        if (outbound && value instanceof Uint8Array) await outbound.deliver(event, String(row.kind), value);
+        else discardUploads(db, event.id);
+        continue;
+      }
       const kind = row.kind as "send" | "react";
       // A crash or lost receipt after this point must not replay the external effect.
       delivery.run("unknown", event.id, kind);
       try {
         // A local client reads its own outbox. Never pass its content to a remote channel.
         if (!(options.profile && (remote || slack || options.events) && event.channel === "local"))
-          await options.deliver(event, kind, String(row.value));
+          await options.deliver(event, kind, String(value));
         delivery.run("sent", event.id, kind);
       } catch {
         console.error("发送结果未知，已停止自动重发", event.id, kind);
@@ -276,6 +288,7 @@ export function gateway(options: Options) {
         const failed = db.prepare(`UPDATE inbox SET state='failed' WHERE id=? AND state!='deleted'
           AND NOT (state='pending' AND ?='judging')`).run(event.id, status);
         if (!failed.changes) continue;
+        discardUploads(db, event.id);
         console.error("处理失败，请检查模型和网络后重新提问", event.id);
       }
     }
