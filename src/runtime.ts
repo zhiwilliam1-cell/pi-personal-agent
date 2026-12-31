@@ -13,6 +13,7 @@ export async function runChannel(channel: Channel, options: {
   const app = gateway({ ...options, ask: channel.ask, fetchFile: channel.fetchFile, uploadFile: channel.uploadFile, localOnly: !!options.profile && !options.remote && !options.slack && !options.events, judge, deliver: (...args) => channel.deliver(...args) });
   let timer: NodeJS.Timeout | undefined;
   try {
+    await app.startPages?.();
     await channel.start?.(app);
     options.ready?.();
     timer = setInterval(() => {
