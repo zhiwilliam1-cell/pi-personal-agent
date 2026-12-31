@@ -1,3 +1,4 @@
+import { browserChat } from "./browser-chat.ts";
 import { secretPages } from "./secret-page.ts";
 import { sharing, sharingConfig } from "./page-sharing.ts";
 import { randomBytes } from "node:crypto";
@@ -30,6 +31,7 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now, config
     html TEXT, touched INTEGER, submitted INTEGER DEFAULT 0, request TEXT, PRIMARY KEY(scope,name)
   )`);
   const links = sharing(db, config);
+  const chat = browserChat(db, origin, now);
   const file = db.location();
   const secrets = file ? secretPages(db,dirname(file),origin,now) : undefined;
   const cleanup = () => db.prepare("DELETE FROM pages WHERE touched<=?").run(now() - lifetime);
@@ -98,6 +100,7 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now, config
     res.setHeader("Cache-Control","no-store");
     res.setHeader("Referrer-Policy","no-referrer");
     res.setHeader("X-Content-Type-Options","nosniff");
+    if (!shared && req.url?.startsWith("/chat/")) return chat.handle(req,res);
     const secret = !shared && req.headers.host === host && /^\/s\/([\w-]{32})$/.exec(req.url ?? "");
     if (secret && secrets) return secrets.handle(secret[1],req,res);
     const route = (shared ? /^\/shared\/([\w-]{32})\/(submit)?$/ : /^\/p\/([\w-]{32})\/(submit)?$/).exec(req.url ?? "");
@@ -151,8 +154,9 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now, config
         });
       }
       links.start();
+      chat.start();
       timer = setInterval(() => {
-        try { cleanup(); secrets?.recover(); } catch { console.error("过期页面清理失败"); }
+        try { cleanup(); chat.cleanup(); secrets?.recover(); } catch { console.error("过期页面清理失败"); }
       }, 3600000);
     },
     async close() {
@@ -161,6 +165,7 @@ export function pageStore(db: DatabaseSync, port: number, now = Date.now, config
         if (!server.listening) return;
         await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
       }));
+      chat.stop();
       await links.close();
     },
   };
